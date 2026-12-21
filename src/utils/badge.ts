@@ -4,7 +4,121 @@ import type {
   Orientation,
   PageSizeKey,
   PrintConfig,
+  ShapeKind,
+  StrokeStyle,
 } from '../types.ts';
+
+export const SHAPE_LABELS: Record<ShapeKind, string> = {
+  line: '直線',
+  rect: '矩形',
+  ellipse: '橢圓形',
+  triangle: '三角形',
+  wave: '波浪',
+};
+
+/** 產生波浪 SVG path（支援波浪線與底部填滿波浪色塊） */
+export function buildWavePath(
+  width: number,
+  height: number,
+  waveCount: number,
+  strokeWidth: number,
+  fillBottom: boolean,
+): string {
+  const count = Math.max(1, Math.min(20, Math.round(waveCount)));
+  const sw = Math.max(0, strokeWidth);
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  const pad = sw / 2;
+  const usableH = Math.max(2, h - sw);
+  const midY = fillBottom ? h * 0.45 : h / 2;
+  const amp = fillBottom ? Math.max(1, Math.min(midY - pad, h - midY - pad) * 0.9) : usableH / 2;
+  const segW = w / count;
+
+  let d = `M 0 ${midY.toFixed(2)}`;
+  for (let i = 0; i < count; i++) {
+    const x0 = i * segW;
+    const xHalf = x0 + segW / 2;
+    const xEnd = x0 + segW;
+    const c1 = x0 + segW * 0.25;
+    const c2 = x0 + segW * 0.75;
+    d += ` C ${c1.toFixed(2)} ${(midY - amp).toFixed(2)}, ${c1.toFixed(2)} ${(midY - amp).toFixed(2)}, ${xHalf.toFixed(2)} ${midY.toFixed(2)}`;
+    d += ` C ${c2.toFixed(2)} ${(midY + amp).toFixed(2)}, ${c2.toFixed(2)} ${(midY + amp).toFixed(2)}, ${xEnd.toFixed(2)} ${midY.toFixed(2)}`;
+  }
+
+  if (fillBottom) {
+    d += ` L ${w.toFixed(2)} ${h.toFixed(2)} L 0 ${h.toFixed(2)} Z`;
+  }
+  return d;
+}
+
+export interface SnapResult {
+  x: number;
+  y: number;
+  guidesX: number[];
+  guidesY: number[];
+}
+
+/** 計算拖曳物件與名牌邊緣／中心及其他元素的磁吸對齊位置與參考線 */
+export function computeSnap(
+  moving: { x: number; y: number; width: number; height: number },
+  badgeWidth: number,
+  badgeHeight: number,
+  others: { x: number; y: number; width: number; height: number }[],
+  threshold = 5,
+): SnapResult {
+  const targetsX = [0, badgeWidth / 2, badgeWidth];
+  const targetsY = [0, badgeHeight / 2, badgeHeight];
+  for (const o of others) {
+    targetsX.push(o.x, o.x + o.width / 2, o.x + o.width);
+    targetsY.push(o.y, o.y + o.height / 2, o.y + o.height);
+  }
+
+  const movingEdgesX = [
+    { offset: 0, value: moving.x },
+    { offset: moving.width / 2, value: moving.x + moving.width / 2 },
+    { offset: moving.width, value: moving.x + moving.width },
+  ];
+  const movingEdgesY = [
+    { offset: 0, value: moving.y },
+    { offset: moving.height / 2, value: moving.y + moving.height / 2 },
+    { offset: moving.height, value: moving.y + moving.height },
+  ];
+
+  let bestDx = threshold + 1;
+  let snappedX = moving.x;
+  let guideX: number | null = null;
+  for (const edge of movingEdgesX) {
+    for (const target of targetsX) {
+      const diff = Math.abs(edge.value - target);
+      if (diff <= threshold && diff < bestDx) {
+        bestDx = diff;
+        snappedX = target - edge.offset;
+        guideX = target;
+      }
+    }
+  }
+
+  let bestDy = threshold + 1;
+  let snappedY = moving.y;
+  let guideY: number | null = null;
+  for (const edge of movingEdgesY) {
+    for (const target of targetsY) {
+      const diff = Math.abs(edge.value - target);
+      if (diff <= threshold && diff < bestDy) {
+        bestDy = diff;
+        snappedY = target - edge.offset;
+        guideY = target;
+      }
+    }
+  }
+
+  return {
+    x: snappedX,
+    y: snappedY,
+    guidesX: guideX !== null ? [guideX] : [],
+    guidesY: guideY !== null ? [guideY] : [],
+  };
+}
 
 /** 編輯器與渲染座標比例：1mm = 4px */
 export const SCALE = 4;
@@ -536,9 +650,11 @@ export interface BadgeTemplateFile {
 }
 
 const VALID_PAGE_SIZES = new Set<string>(Object.keys(PAGE_SIZES));
-const VALID_ELEMENT_TYPES = new Set<string>(['text', 'data', 'image']);
+const VALID_ELEMENT_TYPES = new Set<string>(['text', 'data', 'image', 'shape']);
 const VALID_ALIGNS = new Set<string>(['left', 'center', 'right', 'justify']);
 const VALID_OVERFLOWS = new Set<string>(['visible', 'hidden', 'shrink', 'wrap']);
+const VALID_SHAPES = new Set<string>(['line', 'rect', 'ellipse', 'triangle', 'wave']);
+const VALID_STROKE_STYLES = new Set<string>(['solid', 'dashed', 'dotted']);
 
 /** 在匯入邊界驗證範本 JSON，失敗時拋出明確錯誤訊息 */
 export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
@@ -575,8 +691,8 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
       content: typeof el.content === 'string' ? el.content : '',
       x: num('x', 0),
       y: num('y', 0),
-      width: Math.max(10, num('width', 120)),
-      height: Math.max(10, num('height', 40)),
+      width: Math.max(4, num('width', 120)),
+      height: Math.max(4, num('height', 40)),
       fontSize: Math.max(6, num('fontSize', 24)),
       fontFamily: typeof el.fontFamily === 'string' ? el.fontFamily : FONT_OPTIONS[0].value,
       fontWeight: typeof el.fontWeight === 'string' ? el.fontWeight : 'normal',
@@ -587,15 +703,36 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
       color: typeof el.color === 'string' ? el.color : '#000000',
       backgroundColor:
         typeof el.backgroundColor === 'string' ? el.backgroundColor : 'transparent',
+      textGlowColor:
+        typeof el.textGlowColor === 'string' ? el.textGlowColor : 'transparent',
       overflow:
         typeof el.overflow === 'string' && VALID_OVERFLOWS.has(el.overflow)
           ? (el.overflow as BadgeElement['overflow'])
           : 'visible',
+      rotation: isFiniteNum(el.rotation)
+        ? Math.max(-180, Math.min(180, el.rotation))
+        : 0,
       imageUrl: typeof el.imageUrl === 'string' ? el.imageUrl : undefined,
       zIndex: num('zIndex', idx + 1),
       scale: isFiniteNum(el.scale) ? el.scale : undefined,
       origWidth: isFiniteNum(el.origWidth) ? el.origWidth : undefined,
       origHeight: isFiniteNum(el.origHeight) ? el.origHeight : undefined,
+      shapeKind:
+        typeof el.shapeKind === 'string' && VALID_SHAPES.has(el.shapeKind)
+          ? (el.shapeKind as ShapeKind)
+          : undefined,
+      fillColor: typeof el.fillColor === 'string' ? el.fillColor : undefined,
+      strokeColor: typeof el.strokeColor === 'string' ? el.strokeColor : undefined,
+      strokeWidth: isFiniteNum(el.strokeWidth) ? Math.max(0, el.strokeWidth) : undefined,
+      strokeStyle:
+        typeof el.strokeStyle === 'string' && VALID_STROKE_STYLES.has(el.strokeStyle)
+          ? (el.strokeStyle as StrokeStyle)
+          : undefined,
+      borderRadius: isFiniteNum(el.borderRadius) ? Math.max(0, el.borderRadius) : undefined,
+      waveCount: isFiniteNum(el.waveCount)
+        ? Math.max(1, Math.min(20, Math.round(el.waveCount)))
+        : undefined,
+      waveFill: typeof el.waveFill === 'boolean' ? el.waveFill : undefined,
     };
   });
 

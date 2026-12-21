@@ -2,12 +2,14 @@ export type PageSizeKey = 'A4' | 'A3' | 'B4' | 'B5' | 'Letter';
 export type Orientation = 'portrait' | 'landscape';
 export type CropMarkMode = 'none' | 'dashed' | 'marks';
 export type TextOverflowMode = 'visible' | 'hidden' | 'shrink' | 'wrap';
+export type ShapeKind = 'line' | 'rect' | 'ellipse' | 'triangle' | 'wave';
+export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
 
 export interface BadgeElement {
   id: string;
-  type: 'text' | 'data' | 'image';
-  content: string; // 文字內容或資料欄位名稱
-  x: number; // px (1mm = 4px)
+  type: 'text' | 'data' | 'image' | 'shape';
+  content: string; // 文字內容、資料欄位名稱或物件顯示名稱
+  x: number; // px (1mm = 4px)，允許負數或超出名牌邊界
   y: number; // px
   width: number; // px
   height: number; // px
@@ -17,12 +19,23 @@ export interface BadgeElement {
   textAlign: 'left' | 'center' | 'right' | 'justify';
   color: string;
   backgroundColor?: string;
+  textGlowColor?: string; // 文字簡單光暈顏色（支援透明度）
   overflow: TextOverflowMode;
+  rotation?: number; // 旋轉角度 (-180 ~ 180 度)，支援所有物件
   imageUrl?: string;
   zIndex: number;
   scale?: number;
   origWidth?: number;
   origHeight?: number;
+  // 形狀專用屬性
+  shapeKind?: ShapeKind;
+  fillColor?: string;
+  strokeColor?: string;
+  strokeWidth?: number;
+  strokeStyle?: StrokeStyle;
+  borderRadius?: number;
+  waveCount?: number;
+  waveFill?: boolean;
 }
 
 export interface BadgeConfig {

@@ -128,6 +128,8 @@ function BadgeSurface({
                 width: `${el.width}px`,
                 height: `${el.height}px`,
                 zIndex: Math.max(1, el.zIndex),
+                transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                transformOrigin: 'center center',
               }}
             >
               <ElementContent element={el} displayText={displayText} />

@@ -2,8 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   INITIAL_PRINT_CONFIG,
+  buildWavePath,
   calculatePrintLayout,
   colorToHexInput,
+  computeSnap,
   decodeCsvBuffer,
   getCropMarkSegments,
   hexToOutputColor,
@@ -306,5 +308,94 @@ describe('getCropMarkSegments', () => {
   it('spacing 足夠大時每張名牌皆保有完整 8 段角落標記', () => {
     const segs = getCropMarkSegments(4, 2, 10, 10, 90, 54, 10, 10, 3, 1);
     assert.equal(segs.length, 4 * 8);
+  });
+});
+
+describe('shape, snap, glow, and rotation helpers', () => {
+  it('buildWavePath 依 fillBottom 產生封閉或開放路徑', () => {
+    const openPath = buildWavePath(200, 40, 2, 4, false);
+    assert.ok(openPath.startsWith('M 0 '));
+    assert.equal(openPath.endsWith('Z'), false);
+    const closedPath = buildWavePath(200, 40, 3, 0, true);
+    assert.ok(closedPath.endsWith('Z'));
+    assert.ok(closedPath.includes('L 200.00 40.00 L 0 40.00 Z'));
+  });
+
+  it('computeSnap 正確吸附至畫布中心與其他元素邊緣', () => {
+    // 畫布 360x216，水平中心 180；移動物件寬 100，x=133 時中心為 183（距離中心 3px <= 5）
+    const snapCenter = computeSnap(
+      { x: 133, y: 10, width: 100, height: 40 },
+      360,
+      216,
+      [],
+      5,
+    );
+    assert.equal(snapCenter.x, 130);
+    assert.deepEqual(snapCenter.guidesX, [180]);
+    assert.equal(snapCenter.y, 10);
+
+    // 吸附到其他元素的右邊緣 x=120（移動物件左邊緣 x=117，距離 3px）
+    const snapOther = computeSnap(
+      { x: 117, y: 47, width: 80, height: 30 },
+      360,
+      216,
+      [{ x: 20, y: 50, width: 100, height: 40 }],
+      5,
+    );
+    assert.equal(snapOther.x, 120);
+    assert.deepEqual(snapOther.guidesX, [120]);
+    assert.equal(snapOther.y, 50);
+    assert.deepEqual(snapOther.guidesY, [50]);
+  });
+
+  it('parseTemplateJson 驗證形狀、光暈、旋轉與超出邊界負座標', () => {
+    const parsed = parseTemplateJson({
+      version: 1,
+      badgeConfig: {
+        width: 90,
+        height: 54,
+        backgroundImage: null,
+        elements: [
+          {
+            id: 's1',
+            type: 'shape',
+            content: '波浪',
+            x: -20,
+            y: 180,
+            width: 400,
+            height: 60,
+            shapeKind: 'wave',
+            fillColor: 'rgba(79, 70, 229, 0.5)',
+            strokeColor: 'transparent',
+            strokeWidth: 2,
+            strokeStyle: 'dashed',
+            waveCount: 3,
+            waveFill: true,
+            rotation: 195, // 應夾至 180
+          },
+          {
+            id: 't1',
+            type: 'text',
+            content: 'VIP',
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 30,
+            textGlowColor: 'rgba(255, 215, 0, 0.8)',
+            rotation: -15,
+          },
+        ],
+      },
+    });
+    const s1 = parsed.badgeConfig.elements[0];
+    assert.equal(s1.type, 'shape');
+    assert.equal(s1.x, -20);
+    assert.equal(s1.rotation, 180);
+    assert.equal(s1.waveCount, 3);
+    assert.equal(s1.waveFill, true);
+    assert.equal(s1.strokeStyle, 'dashed');
+    const t1 = parsed.badgeConfig.elements[1];
+    assert.equal(t1.textGlowColor, 'rgba(255, 215, 0, 0.8)');
+    assert.equal(t1.rotation, -15);
   });
 });

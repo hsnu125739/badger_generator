@@ -32,8 +32,21 @@ import {
   ArrowUpToLine,
   ArrowDownToLine,
   Grid2x2,
+  Shapes,
+  Minus,
+  Square,
+  Circle,
+  Triangle,
+  Waves,
 } from 'lucide-react';
-import type { AppState, BadgeConfig, BadgeElement, TextOverflowMode } from '../types.ts';
+import type {
+  AppState,
+  BadgeConfig,
+  BadgeElement,
+  ShapeKind,
+  StrokeStyle,
+  TextOverflowMode,
+} from '../types.ts';
 import type { UpdateStateFn } from '../App.tsx';
 import ElementContent from './ElementContent.tsx';
 import NumberInput from './NumberInput.tsx';
@@ -43,6 +56,8 @@ import {
   FONT_OPTIONS,
   INITIAL_BADGE_CONFIG,
   SCALE,
+  SHAPE_LABELS,
+  computeSnap,
   createId,
   getBackgroundStyles,
   moveElementLayer,
@@ -77,6 +92,8 @@ export default function Step2({ state, updateState }: Props) {
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
   const [fitZoom, setFitZoom] = useState(1);
   const [showGuides, setShowGuides] = useState(true);
+  const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
+  const [snapGuides, setSnapGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
   const [templateMsg, setTemplateMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [historyCounts, setHistoryCounts] = useState({ past: 0, future: 0 });
@@ -85,8 +102,28 @@ export default function Step2({ state, updateState }: Props) {
     future: [],
   });
   const viewportRef = useRef<HTMLDivElement>(null);
+  const shapeMenuRef = useRef<HTMLDivElement>(null);
   const badgeConfigRef = useRef(badgeConfig);
   badgeConfigRef.current = badgeConfig;
+
+  // 點擊外部或 Esc 關閉形狀選擇選單
+  useEffect(() => {
+    if (!shapeMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (shapeMenuRef.current && !shapeMenuRef.current.contains(e.target as Node)) {
+        setShapeMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShapeMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [shapeMenuOpen]);
 
   const syncHistoryCounts = useCallback(() => {
     setHistoryCounts({
@@ -210,17 +247,54 @@ export default function Step2({ state, updateState }: Props) {
     [commitBadgeConfig],
   );
 
+  const handleAddShape = (kind: ShapeKind) => {
+    const offset = (badgeConfig.elements.length % 6) * 10;
+    const isLine = kind === 'line';
+    const isWave = kind === 'wave';
+    const width = isWave ? badgePxWidth : isLine ? 180 : 120;
+    const height = isLine ? 16 : isWave ? 56 : kind === 'rect' ? 60 : 80;
+    const newElement: BadgeElement = {
+      id: createId(),
+      type: 'shape',
+      content: SHAPE_LABELS[kind],
+      x: isWave ? 0 : Math.round((badgePxWidth - width) / 2) + offset,
+      y: isWave ? badgePxHeight - height : Math.round((badgePxHeight - height) / 2) + offset,
+      width,
+      height,
+      fontSize: 24,
+      fontFamily: FONT_OPTIONS[0].value,
+      fontWeight: 'normal',
+      textAlign: 'left',
+      color: '#000000',
+      overflow: 'visible',
+      rotation: 0,
+      zIndex: badgeConfig.elements.length + 1,
+      shapeKind: kind,
+      fillColor: isLine ? 'transparent' : '#4f46e5',
+      strokeColor: isLine ? '#4f46e5' : 'transparent',
+      strokeWidth: isLine || isWave ? 4 : 0,
+      strokeStyle: 'solid',
+      borderRadius: kind === 'rect' ? 8 : 0,
+      waveCount: 2,
+      waveFill: true,
+    };
+    commitBadgeConfig((prev) => ({
+      ...prev,
+      elements: normalizeZOrder([...prev.elements, newElement]),
+    }));
+    setSelectedId(newElement.id);
+    setShapeMenuOpen(false);
+  };
+
   const handleDuplicateElement = useCallback(
     (id: string) => {
       const source = badgeConfigRef.current.elements.find((el) => el.id === id);
       if (!source) return;
-      const maxX = Math.max(0, badgeConfigRef.current.width * SCALE - source.width);
-      const maxY = Math.max(0, badgeConfigRef.current.height * SCALE - source.height);
       const copy: BadgeElement = {
         ...source,
         id: createId(),
-        x: Math.min(maxX, source.x + 12),
-        y: Math.min(maxY, source.y + 12),
+        x: source.x + 12,
+        y: source.y + 12,
         zIndex: badgeConfigRef.current.elements.length + 1,
       };
       commitBadgeConfig((prev) => ({
@@ -292,21 +366,19 @@ export default function Step2({ state, updateState }: Props) {
       const step = e.shiftKey ? 10 : 1;
       const el = badgeConfigRef.current.elements.find((item) => item.id === selectedId);
       if (!el) return;
-      const maxX = Math.max(0, badgeConfigRef.current.width * SCALE - el.width);
-      const maxY = Math.max(0, badgeConfigRef.current.height * SCALE - el.height);
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        handleUpdateElement(selectedId, { x: Math.max(0, el.x - step) });
+        handleUpdateElement(selectedId, { x: el.x - step });
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        handleUpdateElement(selectedId, { x: Math.min(maxX, el.x + step) });
+        handleUpdateElement(selectedId, { x: el.x + step });
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        handleUpdateElement(selectedId, { y: Math.max(0, el.y - step) });
+        handleUpdateElement(selectedId, { y: el.y - step });
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        handleUpdateElement(selectedId, { y: Math.min(maxY, el.y + step) });
+        handleUpdateElement(selectedId, { y: el.y + step });
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -479,6 +551,54 @@ export default function Step2({ state, updateState }: Props) {
           <input type="file" accept="image/*" className="hidden" onChange={handleImageElementUpload} />
         </label>
 
+        {/* 形狀選單 */}
+        <div className="relative lg:w-full" ref={shapeMenuRef}>
+          <button
+            type="button"
+            onClick={() => setShapeMenuOpen((v) => !v)}
+            aria-expanded={shapeMenuOpen}
+            aria-label="新增形狀"
+            title="新增形狀"
+            className={`flex flex-col items-center justify-center gap-0.5 w-14 lg:w-full py-1.5 lg:py-2 rounded-xl transition-colors cursor-pointer ${
+              shapeMenuOpen
+                ? 'bg-indigo-50 text-indigo-700'
+                : 'text-slate-600 hover:text-indigo-700 hover:bg-indigo-50'
+            }`}
+          >
+            <Shapes size={18} />
+            <span className="text-[10px] font-medium">形狀</span>
+          </button>
+
+          {shapeMenuOpen && (
+            <div
+              role="menu"
+              aria-label="選擇形狀"
+              className="absolute top-full lg:top-0 left-0 lg:left-full mt-1.5 lg:mt-0 lg:ml-2 w-40 bg-white border border-slate-200 rounded-xl shadow-xl p-1.5 z-[9999] space-y-0.5"
+            >
+              {(
+                [
+                  { kind: 'line', icon: Minus },
+                  { kind: 'rect', icon: Square },
+                  { kind: 'ellipse', icon: Circle },
+                  { kind: 'triangle', icon: Triangle },
+                  { kind: 'wave', icon: Waves },
+                ] as const
+              ).map(({ kind, icon: Icon }) => (
+                <button
+                  key={kind}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleAddShape(kind)}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition-colors cursor-pointer"
+                >
+                  <Icon size={15} />
+                  <span>{SHAPE_LABELS[kind]}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
         <div className="w-px h-7 lg:w-9 lg:h-px bg-slate-200 mx-1 lg:mx-0 lg:my-1" />
 
         <button
@@ -638,6 +758,32 @@ export default function Step2({ state, updateState }: Props) {
                 </div>
               )}
 
+              {/* 拖曳磁吸動態輔助線（僅拖曳時顯示） */}
+              {(snapGuides.x.length > 0 || snapGuides.y.length > 0) && (
+                <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 10000 }}>
+                  {snapGuides.x.map((gx, idx) => (
+                    <div
+                      key={`gx-${idx}`}
+                      className="absolute top-0 bottom-0 border-l border-rose-500"
+                      style={{
+                        left: `${gx}px`,
+                        borderLeftWidth: `${Math.max(0.75, 1.25 / effectiveZoom)}px`,
+                      }}
+                    />
+                  ))}
+                  {snapGuides.y.map((gy, idx) => (
+                    <div
+                      key={`gy-${idx}`}
+                      className="absolute left-0 right-0 border-t border-rose-500"
+                      style={{
+                        top: `${gy}px`,
+                        borderTopWidth: `${Math.max(0.75, 1.25 / effectiveZoom)}px`,
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+
               {badgeConfig.elements.length === 0 && !badgeConfig.backgroundImage && (
                 <div
                   className="absolute inset-0 flex items-center justify-center pointer-events-none px-4 text-center"
@@ -678,78 +824,120 @@ export default function Step2({ state, updateState }: Props) {
                       scale={effectiveZoom}
                       size={{ width: el.width, height: el.height }}
                       position={{ x: el.x, y: el.y }}
+                      minWidth={4}
+                      minHeight={4}
                       enableResizing={el.type !== 'image'}
                       onDragStart={() => setSelectedId(el.id)}
+                      onDrag={(_e, d) => {
+                        if (!showGuides) {
+                          if (snapGuides.x.length || snapGuides.y.length) {
+                            setSnapGuides({ x: [], y: [] });
+                          }
+                          return;
+                        }
+                        const others = badgeConfigRef.current.elements.filter((o) => o.id !== el.id);
+                        const snap = computeSnap(
+                          { x: d.x, y: d.y, width: el.width, height: el.height },
+                          badgePxWidth,
+                          badgePxHeight,
+                          others,
+                          5 * invZoom,
+                        );
+                        setSnapGuides({ x: snap.guidesX, y: snap.guidesY });
+                      }}
                       onResizeStart={() => setSelectedId(el.id)}
-                      onDragStop={(_e, d) => handleUpdateElement(el.id, { x: Math.round(d.x), y: Math.round(d.y) })}
+                      onDragStop={(_e, d) => {
+                        let finalX = Math.round(d.x);
+                        let finalY = Math.round(d.y);
+                        if (showGuides) {
+                          const others = badgeConfigRef.current.elements.filter((o) => o.id !== el.id);
+                          const snap = computeSnap(
+                            { x: d.x, y: d.y, width: el.width, height: el.height },
+                            badgePxWidth,
+                            badgePxHeight,
+                            others,
+                            5 * invZoom,
+                          );
+                          finalX = Math.round(snap.x);
+                          finalY = Math.round(snap.y);
+                        }
+                        setSnapGuides({ x: [], y: [] });
+                        handleUpdateElement(el.id, { x: finalX, y: finalY });
+                      }}
                       onResizeStop={(_e, _direction, ref, _delta, position) => {
                         handleUpdateElement(el.id, {
-                          width: Math.max(10, Math.round(parseFloat(ref.style.width))),
-                          height: Math.max(10, Math.round(parseFloat(ref.style.height))),
+                          width: Math.max(4, Math.round(parseFloat(ref.style.width))),
+                          height: Math.max(4, Math.round(parseFloat(ref.style.height))),
                           x: Math.round(position.x),
                           y: Math.round(position.y),
                         });
                       }}
-                      bounds="parent"
-                      className={`group ${
-                        isSelected ? '' : 'hover:ring-1 hover:ring-slate-400/70'
-                      }`}
                       style={{
                         zIndex: isSelected ? 9999 : Math.max(1, el.zIndex),
-                        boxShadow: isSelected
-                          ? `0 0 0 ${strokeW}px #4f46e5, 0 0 0 ${whiteHaloW}px rgba(255,255,255,0.92), 0 ${6 * invZoom}px ${18 * invZoom}px rgba(15,23,42,0.22)`
-                          : undefined,
                       }}
                       onPointerDown={(e: React.PointerEvent) => {
                         e.stopPropagation();
                         setSelectedId(el.id);
                       }}
                     >
-                      <ElementContent element={el} displayText={displayText} />
-                      {isSelected && (
-                        <>
-                          {/* 選取狀態標籤（提示目前正選取中，若非最頂層則提醒暫置頂預覽） */}
-                          <div
-                            aria-hidden="true"
-                            className="pointer-events-none absolute left-0 flex items-center whitespace-nowrap rounded bg-indigo-600 text-white font-semibold shadow-sm"
-                            style={{
-                              top: placeTagBelow ? '100%' : undefined,
-                              bottom: placeTagBelow ? undefined : '100%',
-                              marginTop: placeTagBelow ? `${6 * invZoom}px` : undefined,
-                              marginBottom: placeTagBelow ? undefined : `${6 * invZoom}px`,
-                              fontSize: `${11 * invZoom}px`,
-                              lineHeight: 1.2,
-                              padding: `${2.5 * invZoom}px ${6 * invZoom}px`,
-                            }}
-                          >
-                            {isBottomWhileMultiple
-                              ? `選取中 · #${el.zIndex}（暫置頂）`
-                              : `選取中 · #${el.zIndex}`}
-                          </div>
-
-                          {/* 四角控制點（白底靛藍框，在深色/淺色背景上皆清晰可辨） */}
-                          {[
-                            { top: handleOffset, left: handleOffset },
-                            { top: handleOffset, right: handleOffset },
-                            { bottom: handleOffset, left: handleOffset },
-                            { bottom: handleOffset, right: handleOffset },
-                          ].map((pos, idx) => (
-                            <span
-                              key={idx}
+                      {/* 內層旋轉容器：避免 rotate() 干擾 react-rnd 的 translate() 定位 */}
+                      <div
+                        className={`w-full h-full relative ${
+                          isSelected ? '' : 'hover:ring-1 hover:ring-slate-400/70'
+                        }`}
+                        style={{
+                          transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                          transformOrigin: 'center center',
+                          boxShadow: isSelected
+                            ? `0 0 0 ${strokeW}px #4f46e5, 0 0 0 ${whiteHaloW}px rgba(255,255,255,0.92), 0 ${6 * invZoom}px ${18 * invZoom}px rgba(15,23,42,0.22)`
+                            : undefined,
+                        }}
+                      >
+                        <ElementContent element={el} displayText={displayText} />
+                        {isSelected && (
+                          <>
+                            <div
                               aria-hidden="true"
-                              className="pointer-events-none absolute bg-white"
+                              className="pointer-events-none absolute flex items-center whitespace-nowrap rounded bg-indigo-600 text-white font-semibold shadow-sm"
                               style={{
-                                ...pos,
-                                width: `${handleSize}px`,
-                                height: `${handleSize}px`,
-                                border: `${Math.max(0.75, 1.5 * invZoom)}px solid #4f46e5`,
-                                borderRadius: `${2 * invZoom}px`,
-                                boxSizing: 'border-box',
+                                left: `${el.x < 0 ? -el.x + 2 * invZoom : 0}px`,
+                                top: placeTagBelow ? '100%' : undefined,
+                                bottom: placeTagBelow ? undefined : '100%',
+                                marginTop: placeTagBelow ? `${6 * invZoom}px` : undefined,
+                                marginBottom: placeTagBelow ? undefined : `${6 * invZoom}px`,
+                                fontSize: `${11 * invZoom}px`,
+                                lineHeight: 1.2,
+                                padding: `${2.5 * invZoom}px ${6 * invZoom}px`,
                               }}
-                            />
-                          ))}
-                        </>
-                      )}
+                            >
+                              {isBottomWhileMultiple
+                                ? `選取中 · #${el.zIndex}（暫置頂）`
+                                : `選取中 · #${el.zIndex}`}
+                            </div>
+
+                            {[
+                              { top: handleOffset, left: handleOffset },
+                              { top: handleOffset, right: handleOffset },
+                              { bottom: handleOffset, left: handleOffset },
+                              { bottom: handleOffset, right: handleOffset },
+                            ].map((pos, idx) => (
+                              <span
+                                key={idx}
+                                aria-hidden="true"
+                                className="pointer-events-none absolute bg-white"
+                                style={{
+                                  ...pos,
+                                  width: `${handleSize}px`,
+                                  height: `${handleSize}px`,
+                                  border: `${Math.max(0.75, 1.5 * invZoom)}px solid #4f46e5`,
+                                  borderRadius: `${2 * invZoom}px`,
+                                  boxSizing: 'border-box',
+                                }}
+                              />
+                            ))}
+                          </>
+                        )}
+                      </div>
                     </Rnd>
                   );
                 })}
@@ -1076,7 +1264,14 @@ export default function Step2({ state, updateState }: Props) {
                           className="w-full text-left px-2.5 py-1.5 rounded-lg border border-gray-200 hover:border-indigo-300 hover:bg-indigo-50/50 text-xs flex items-center justify-between gap-2 cursor-pointer"
                         >
                           <span className="truncate text-gray-700">
-                            {el.type === 'text' ? 'T' : el.type === 'data' ? 'DB' : 'IMG'} · {el.content}
+                            {el.type === 'text'
+                              ? 'T'
+                              : el.type === 'data'
+                                ? 'DB'
+                                : el.type === 'shape'
+                                  ? '形狀'
+                                  : 'IMG'}{' '}
+                            · {el.content}
                           </span>
                           <span className="text-[10px] text-gray-400 tabular-nums shrink-0">
                             #{el.zIndex}
@@ -1125,9 +1320,11 @@ export default function Step2({ state, updateState }: Props) {
                 <h4 className="font-semibold text-gray-700 text-sm">
                   {selectedElement.type === 'image'
                     ? '圖片物件'
-                    : selectedElement.type === 'text'
-                      ? '文字方塊'
-                      : '資料方塊'}
+                    : selectedElement.type === 'shape'
+                      ? `形狀・${SHAPE_LABELS[selectedElement.shapeKind ?? 'rect']}`
+                      : selectedElement.type === 'text'
+                        ? '文字方塊'
+                        : '資料方塊'}
                 </h4>
                 <div className="flex items-center gap-1">
                   <button
@@ -1151,7 +1348,7 @@ export default function Step2({ state, updateState }: Props) {
                 </div>
               </div>
 
-              {selectedElement.type !== 'image' && (
+              {(selectedElement.type === 'text' || selectedElement.type === 'data') && (
                 <>
                   <div>
                     <label htmlFor="el-content" className="block text-xs text-gray-500 mb-1">
@@ -1271,6 +1468,18 @@ export default function Step2({ state, updateState }: Props) {
                   </div>
 
                   <div>
+                    <span className="block text-xs text-slate-500 mb-1">文字光暈</span>
+                    <ColorPicker
+                      label="文字光暈"
+                      color={selectedElement.textGlowColor || 'transparent'}
+                      onChange={(color) =>
+                        handleUpdateElement(selectedElement.id, { textGlowColor: color })
+                      }
+                      allowTransparent
+                    />
+                  </div>
+
+                  <div>
                     <span className="block text-xs text-gray-500 mb-1.5">文字對齊</span>
                     <div className="flex bg-gray-100 p-1 rounded-lg">
                       {(
@@ -1364,6 +1573,169 @@ export default function Step2({ state, updateState }: Props) {
                 );
               })()}
 
+              {selectedElement.type === 'shape' && (() => {
+                const kind = selectedElement.shapeKind ?? 'rect';
+                const isLine = kind === 'line';
+                const isWave = kind === 'wave';
+                const waveFill = selectedElement.waveFill ?? true;
+                const showFill = !isLine && (!isWave || waveFill);
+
+                return (
+                  <div className="space-y-3">
+                    <div>
+                      <label htmlFor="shape-kind" className="block text-xs text-slate-500 mb-1">
+                        形狀類型
+                      </label>
+                      <select
+                        id="shape-kind"
+                        value={kind}
+                        onChange={(e) => {
+                          const nextKind = e.target.value as ShapeKind;
+                          handleUpdateElement(selectedElement.id, {
+                            shapeKind: nextKind,
+                            content: SHAPE_LABELS[nextKind],
+                            ...(nextKind === 'line'
+                              ? {
+                                  strokeColor:
+                                    selectedElement.strokeColor && selectedElement.strokeColor !== 'transparent'
+                                      ? selectedElement.strokeColor
+                                      : selectedElement.fillColor && selectedElement.fillColor !== 'transparent'
+                                        ? selectedElement.fillColor
+                                        : '#4f46e5',
+                                  strokeWidth: Math.max(1, selectedElement.strokeWidth ?? 4),
+                                }
+                              : {}),
+                          });
+                        }}
+                        className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      >
+                        {(Object.keys(SHAPE_LABELS) as ShapeKind[]).map((k) => (
+                          <option key={k} value={k}>
+                            {SHAPE_LABELS[k]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {showFill && (
+                        <div>
+                          <span className="block text-xs text-slate-500 mb-1">填滿顏色</span>
+                          <ColorPicker
+                            label="填滿顏色"
+                            color={selectedElement.fillColor || '#4f46e5'}
+                            onChange={(color) =>
+                              handleUpdateElement(selectedElement.id, { fillColor: color })
+                            }
+                            allowTransparent
+                          />
+                        </div>
+                      )}
+                      <div>
+                        <span className="block text-xs text-slate-500 mb-1">
+                          {isLine || (isWave && !waveFill) ? '線條顏色' : '邊框顏色'}
+                        </span>
+                        <ColorPicker
+                          label={isLine || (isWave && !waveFill) ? '線條顏色' : '邊框顏色'}
+                          color={selectedElement.strokeColor || 'transparent'}
+                          onChange={(color) =>
+                            handleUpdateElement(selectedElement.id, { strokeColor: color })
+                          }
+                          allowTransparent
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label htmlFor="shape-sw" className="block text-xs text-slate-500 mb-1">
+                          {isLine || (isWave && !waveFill) ? '線條粗細 (px)' : '邊框粗細 (px)'}
+                        </label>
+                        <NumberInput
+                          id="shape-sw"
+                          min={isLine || (isWave && !waveFill) ? 1 : 0}
+                          max={40}
+                          step={0.5}
+                          value={selectedElement.strokeWidth ?? (isLine || isWave ? 4 : 0)}
+                          onChange={(val) =>
+                            handleUpdateElement(selectedElement.id, { strokeWidth: val })
+                          }
+                          className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="shape-style" className="block text-xs text-slate-500 mb-1">
+                          線條樣式
+                        </label>
+                        <select
+                          id="shape-style"
+                          value={selectedElement.strokeStyle ?? 'solid'}
+                          onChange={(e) =>
+                            handleUpdateElement(selectedElement.id, {
+                              strokeStyle: e.target.value as StrokeStyle,
+                            })
+                          }
+                          className="w-full h-9 border border-slate-300 rounded-lg px-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                        >
+                          <option value="solid">實線</option>
+                          <option value="dashed">虛線</option>
+                          <option value="dotted">點線</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {kind === 'rect' && (
+                      <div>
+                        <label htmlFor="shape-radius" className="block text-xs text-slate-500 mb-1">
+                          圓角半徑 (px)
+                        </label>
+                        <NumberInput
+                          id="shape-radius"
+                          min={0}
+                          max={200}
+                          value={selectedElement.borderRadius ?? 0}
+                          onChange={(val) =>
+                            handleUpdateElement(selectedElement.id, { borderRadius: val })
+                          }
+                          className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                        />
+                      </div>
+                    )}
+
+                    {isWave && (
+                      <div className="space-y-2.5 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                        <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={waveFill}
+                            onChange={(e) =>
+                              handleUpdateElement(selectedElement.id, { waveFill: e.target.checked })
+                            }
+                            className="w-4 h-4 accent-indigo-600 rounded"
+                          />
+                          <span>填滿波浪底部色塊</span>
+                        </label>
+                        <div>
+                          <label htmlFor="shape-wave-count" className="block text-xs text-slate-500 mb-1">
+                            波峰數量
+                          </label>
+                          <NumberInput
+                            id="shape-wave-count"
+                            min={1}
+                            max={20}
+                            value={selectedElement.waveCount ?? 2}
+                            onChange={(val) =>
+                              handleUpdateElement(selectedElement.id, { waveCount: Math.round(val) })
+                            }
+                            className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs bg-white tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* 通用對齊到名牌 */}
               <div className="pt-3 border-t border-slate-100">
                 <span className="block text-xs font-semibold text-slate-700 mb-2">對齊至名牌</span>
@@ -1427,58 +1799,108 @@ export default function Step2({ state, updateState }: Props) {
                 </div>
               </div>
 
-              {/* 位置與尺寸微調 */}
-              <div className="pt-3 border-t border-slate-100">
-                <h4 className="text-xs font-semibold text-slate-700 mb-2">位置與尺寸微調 (px)</h4>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label htmlFor="el-x" className="block text-[11px] text-slate-500 mb-1">X 座標</label>
+              {/* 位置、尺寸與旋轉微調 */}
+              <div className="pt-3 border-t border-slate-100 space-y-3">
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <h4 className="text-xs font-semibold text-slate-700">位置與尺寸 (px)</h4>
+                    <span className="text-[10px] text-slate-400">可超出邊界裁切</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label htmlFor="el-x" className="block text-[11px] text-slate-500 mb-1">X 座標</label>
+                      <NumberInput
+                        id="el-x"
+                        min={-Math.round(badgePxWidth * 2)}
+                        max={Math.round(badgePxWidth * 2)}
+                        value={Math.round(selectedElement.x)}
+                        onChange={(val) => handleUpdateElement(selectedElement.id, { x: val })}
+                        className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="el-y" className="block text-[11px] text-slate-500 mb-1">Y 座標</label>
+                      <NumberInput
+                        id="el-y"
+                        min={-Math.round(badgePxHeight * 2)}
+                        max={Math.round(badgePxHeight * 2)}
+                        value={Math.round(selectedElement.y)}
+                        onChange={(val) => handleUpdateElement(selectedElement.id, { y: val })}
+                        className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      />
+                    </div>
+                    {selectedElement.type !== 'image' && (
+                      <>
+                        <div>
+                          <label htmlFor="el-w" className="block text-[11px] text-slate-500 mb-1">寬度</label>
+                          <NumberInput
+                            id="el-w"
+                            min={4}
+                            max={Math.round(badgePxWidth * 3)}
+                            value={Math.round(selectedElement.width)}
+                            onChange={(val) => handleUpdateElement(selectedElement.id, { width: val })}
+                            className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="el-h" className="block text-[11px] text-slate-500 mb-1">高度</label>
+                          <NumberInput
+                            id="el-h"
+                            min={4}
+                            max={Math.round(badgePxHeight * 3)}
+                            value={Math.round(selectedElement.height)}
+                            onChange={(val) => handleUpdateElement(selectedElement.id, { height: val })}
+                            className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="el-rot" className="text-xs font-semibold text-slate-700">
+                      旋轉角度 (°)
+                    </label>
                     <NumberInput
-                      id="el-x"
-                      min={0}
-                      max={Math.max(0, Math.round(badgePxWidth - selectedElement.width))}
-                      value={Math.round(selectedElement.x)}
-                      onChange={(val) => handleUpdateElement(selectedElement.id, { x: val })}
-                      className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      id="el-rot"
+                      min={-180}
+                      max={180}
+                      step={1}
+                      value={selectedElement.rotation ?? 0}
+                      onChange={(val) => handleUpdateElement(selectedElement.id, { rotation: val })}
+                      className="w-16 h-7 border border-slate-300 rounded-md px-1.5 text-xs text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                     />
                   </div>
-                  <div>
-                    <label htmlFor="el-y" className="block text-[11px] text-slate-500 mb-1">Y 座標</label>
-                    <NumberInput
-                      id="el-y"
-                      min={0}
-                      max={Math.max(0, Math.round(badgePxHeight - selectedElement.height))}
-                      value={Math.round(selectedElement.y)}
-                      onChange={(val) => handleUpdateElement(selectedElement.id, { y: val })}
-                      className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                    />
+                  <input
+                    type="range"
+                    min="-180"
+                    max="180"
+                    step="1"
+                    aria-label="旋轉角度滑桿"
+                    value={selectedElement.rotation ?? 0}
+                    onChange={(e) =>
+                      handleUpdateElement(selectedElement.id, { rotation: Number(e.target.value) })
+                    }
+                    className="w-full accent-indigo-600"
+                  />
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[-90, 0, 90, 180].map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        onClick={() => handleUpdateElement(selectedElement.id, { rotation: deg })}
+                        className={`py-1 rounded-md border text-[11px] tabular-nums cursor-pointer transition-colors ${
+                          (selectedElement.rotation ?? 0) === deg
+                            ? 'bg-indigo-50 border-indigo-300 text-indigo-700 font-medium'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {deg}°
+                      </button>
+                    ))}
                   </div>
-                  {selectedElement.type !== 'image' && (
-                    <>
-                      <div>
-                        <label htmlFor="el-w" className="block text-[11px] text-slate-500 mb-1">寬度</label>
-                        <NumberInput
-                          id="el-w"
-                          min={10}
-                          max={Math.round(badgePxWidth)}
-                          value={Math.round(selectedElement.width)}
-                          onChange={(val) => handleUpdateElement(selectedElement.id, { width: val })}
-                          className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="el-h" className="block text-[11px] text-slate-500 mb-1">高度</label>
-                        <NumberInput
-                          id="el-h"
-                          min={10}
-                          max={Math.round(badgePxHeight)}
-                          value={Math.round(selectedElement.height)}
-                          onChange={(val) => handleUpdateElement(selectedElement.id, { height: val })}
-                          className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                        />
-                      </div>
-                    </>
-                  )}
                 </div>
               </div>
             </div>
