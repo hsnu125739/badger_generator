@@ -1,0 +1,650 @@
+import type {
+  BadgeConfig,
+  BadgeElement,
+  Orientation,
+  PageSizeKey,
+  PrintConfig,
+} from '../types.ts';
+
+/** 編輯器與渲染座標比例：1mm = 4px */
+export const SCALE = 4;
+
+/** 常見紙張直式尺寸 (mm) */
+export const PAGE_SIZES: Record<PageSizeKey, { width: number; height: number }> = {
+  A4: { width: 210, height: 297 },
+  A3: { width: 297, height: 420 },
+  B4: { width: 250, height: 353 },
+  B5: { width: 176, height: 250 },
+  Letter: { width: 215.9, height: 279.4 },
+};
+
+/** 常見名牌尺寸快捷預設 (mm) */
+export const BADGE_PRESETS = [
+  { label: '標準名片 (90×54)', width: 90, height: 54 },
+  { label: '證件卡 CR80 (85.6×54)', width: 85.6, height: 54 },
+  { label: '活動識別證 (100×70)', width: 100, height: 70 },
+  { label: 'A7 胸牌 (105×74)', width: 105, height: 74 },
+  { label: '直式識別證 (70×100)', width: 70, height: 100 },
+  { label: 'A6 大會證 (105×148)', width: 105, height: 148 },
+] as const;
+
+/** 跨裝置字型選項（含 Windows / macOS / Linux 回退堆疊） */
+export const FONT_OPTIONS = [
+  {
+    label: '跨平台黑體（建議）',
+    value: "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif",
+  },
+  {
+    label: '微軟正黑體',
+    value: "'Microsoft JhengHei', 'PingFang TC', 'Noto Sans TC', sans-serif",
+  },
+  {
+    label: '跨平台明體 / 襯線',
+    value: "'Noto Serif TC', 'PMingLiU', 'Songti TC', serif",
+  },
+  {
+    label: '標楷體',
+    value: "'DFKai-SB', 'BiauKai', 'Kaiti TC', serif",
+  },
+  { label: '系統無襯線體', value: 'sans-serif' },
+  { label: '系統襯線體', value: 'serif' },
+  { label: '等寬字體', value: 'monospace' },
+] as const;
+
+export const INITIAL_BADGE_CONFIG: BadgeConfig = {
+  width: 90,
+  height: 54,
+  backgroundImage: null,
+  bgOpacity: 100,
+  backgroundMode: 'stretch',
+  backgroundScale: 100,
+  backgroundPosition: 'left top',
+  backgroundX: 0,
+  backgroundY: 0,
+  elements: [],
+};
+
+export const INITIAL_PRINT_CONFIG: PrintConfig = {
+  pageSize: 'A4',
+  orientation: 'portrait',
+  marginTop: 10,
+  marginBottom: 10,
+  marginLeft: 10,
+  marginRight: 10,
+  spacingX: 0,
+  spacingY: 0,
+  extraBlankBadges: 0,
+  cropMarks: 'none',
+  centerX: false,
+  centerY: false,
+  outputFilename: 'badges',
+};
+
+export function createId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** 依紙張與方向回傳實際寬高 (mm) */
+export function getPageDimensions(
+  pageSize: PageSizeKey,
+  orientation: Orientation,
+): { width: number; height: number } {
+  const base = PAGE_SIZES[pageSize];
+  return orientation === 'landscape'
+    ? { width: base.height, height: base.width }
+    : { width: base.width, height: base.height };
+}
+
+export interface PrintLayout {
+  pageWidth: number;
+  pageHeight: number;
+  availableWidth: number;
+  availableHeight: number;
+  cols: number;
+  rows: number;
+  badgesPerPage: number;
+  fitsOnPage: boolean;
+  offsetX: number; // 實際第一欄起始 X (mm)
+  offsetY: number; // 實際第一列起始 Y (mm)
+}
+
+/** 計算單頁名牌欄列排版與整批置中偏移 */
+export function calculatePrintLayout(
+  badgeWidth: number,
+  badgeHeight: number,
+  printConfig: PrintConfig,
+): PrintLayout {
+  const { width: pageWidth, height: pageHeight } = getPageDimensions(
+    printConfig.pageSize,
+    printConfig.orientation,
+  );
+  const availableWidth = pageWidth - printConfig.marginLeft - printConfig.marginRight;
+  const availableHeight = pageHeight - printConfig.marginTop - printConfig.marginBottom;
+
+  const safeW = Math.max(0.1, badgeWidth);
+  const safeH = Math.max(0.1, badgeHeight);
+  const stepX = safeW + printConfig.spacingX;
+  const stepY = safeH + printConfig.spacingY;
+
+  const rawCols =
+    stepX > 0 ? Math.floor((availableWidth + printConfig.spacingX + 1e-6) / stepX) : 0;
+  const rawRows =
+    stepY > 0 ? Math.floor((availableHeight + printConfig.spacingY + 1e-6) / stepY) : 0;
+
+  const fitsOnPage =
+    rawCols >= 1 &&
+    rawRows >= 1 &&
+    availableWidth >= safeW - 1e-6 &&
+    availableHeight >= safeH - 1e-6;
+
+  const cols = fitsOnPage ? rawCols : 0;
+  const rows = fitsOnPage ? rawRows : 0;
+  const badgesPerPage = cols * rows;
+
+  const gridWidth = cols > 0 ? cols * safeW + (cols - 1) * printConfig.spacingX : 0;
+  const gridHeight = rows > 0 ? rows * safeH + (rows - 1) * printConfig.spacingY : 0;
+
+  const offsetX = printConfig.centerX
+    ? (pageWidth - gridWidth) / 2
+    : printConfig.marginLeft;
+  const offsetY = printConfig.centerY
+    ? (pageHeight - gridHeight) / 2
+    : printConfig.marginTop;
+
+  return {
+    pageWidth,
+    pageHeight,
+    availableWidth,
+    availableHeight,
+    cols,
+    rows,
+    badgesPerPage,
+    fitsOnPage,
+    offsetX,
+    offsetY,
+  };
+}
+
+/** 共用背景樣式計算（Step 2 與 Step 3 一致） */
+export function getBackgroundStyles(badgeConfig: BadgeConfig): {
+  backgroundImage?: string;
+  backgroundSize?: string;
+  backgroundRepeat?: string;
+  backgroundPosition?: string;
+} {
+  if (!badgeConfig.backgroundImage) {
+    return { backgroundImage: 'none' };
+  }
+
+  const mode = badgeConfig.backgroundMode;
+  const scale = badgeConfig.backgroundScale ?? 100;
+  const origWMm = badgeConfig.bgOriginalWidth ?? badgeConfig.width;
+  const origHMm = badgeConfig.bgOriginalHeight ?? badgeConfig.height;
+  const scaledWPx = origWMm * (scale / 100) * SCALE;
+  const scaledHPx = origHMm * (scale / 100) * SCALE;
+
+  if (mode === 'stretch') {
+    return {
+      backgroundImage: `url("${badgeConfig.backgroundImage}")`,
+      backgroundSize: '100% 100%',
+      backgroundRepeat: 'no-repeat',
+      backgroundPosition: '0 0',
+    };
+  }
+  if (mode === 'repeat') {
+    return {
+      backgroundImage: `url("${badgeConfig.backgroundImage}")`,
+      backgroundSize: `${scaledWPx}px ${scaledHPx}px`,
+      backgroundRepeat: 'repeat',
+      backgroundPosition: badgeConfig.backgroundPosition || 'left top',
+    };
+  }
+  return {
+    backgroundImage: `url("${badgeConfig.backgroundImage}")`,
+    backgroundSize: `${scaledWPx}px ${scaledHPx}px`,
+    backgroundRepeat: 'no-repeat',
+    backgroundPosition: `${(badgeConfig.backgroundX ?? 0) * SCALE}px ${(badgeConfig.backgroundY ?? 0) * SCALE}px`,
+  };
+}
+
+/** 解碼 CSV 位元組（優先 UTF-8，失敗自動回退 Big5，並移除 UTF-8 BOM） */
+export function decodeCsvBuffer(buffer: ArrayBuffer): string {
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    text = new TextDecoder('big5').decode(buffer);
+  }
+  return text.replace(/^\uFEFF/, '');
+}
+
+/** 計算單頁不重疊的裁切線線段 (mm)，避免 spacing=0 時標記畫進相鄰名牌 */
+export interface CropMarkSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export function getCropMarkSegments(
+  count: number,
+  cols: number,
+  offsetX: number,
+  offsetY: number,
+  badgeWidth: number,
+  badgeHeight: number,
+  spacingX: number,
+  spacingY: number,
+  markLen = 3,
+  gap = 1,
+): CropMarkSegment[] {
+  const occupied = new Set<string>();
+  for (let i = 0; i < count; i++) {
+    occupied.add(`${i % cols},${Math.floor(i / cols)}`);
+  }
+
+  const segments: CropMarkSegment[] = [];
+  const stepX = badgeWidth + spacingX;
+  const stepY = badgeHeight + spacingY;
+  const roomX = spacingX >= 2 * (gap + markLen);
+  const roomY = spacingY >= 2 * (gap + markLen);
+
+  for (let i = 0; i < count; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const x = offsetX + col * stepX;
+    const y = offsetY + row * stepY;
+
+    const canLeft = roomX || !occupied.has(`${col - 1},${row}`);
+    const canRight = roomX || !occupied.has(`${col + 1},${row}`);
+    const canTop = roomY || !occupied.has(`${col},${row - 1}`);
+    const canBottom = roomY || !occupied.has(`${col},${row + 1}`);
+
+    // 左上
+    if (canLeft) segments.push({ x1: x - gap - markLen, y1: y, x2: x - gap, y2: y });
+    if (canTop) segments.push({ x1: x, y1: y - gap - markLen, x2: x, y2: y - gap });
+    // 右上
+    if (canRight) segments.push({ x1: x + badgeWidth + gap, y1: y, x2: x + badgeWidth + gap + markLen, y2: y });
+    if (canTop) segments.push({ x1: x + badgeWidth, y1: y - gap - markLen, x2: x + badgeWidth, y2: y - gap });
+    // 左下
+    if (canLeft) segments.push({ x1: x - gap - markLen, y1: y + badgeHeight, x2: x - gap, y2: y + badgeHeight });
+    if (canBottom) segments.push({ x1: x, y1: y + badgeHeight + gap, x2: x, y2: y + badgeHeight + gap + markLen });
+    // 右下
+    if (canRight) segments.push({ x1: x + badgeWidth + gap, y1: y + badgeHeight, x2: x + badgeWidth + gap + markLen, y2: y + badgeHeight });
+    if (canBottom) segments.push({ x1: x + badgeWidth, y1: y + badgeHeight + gap, x2: x + badgeWidth, y2: y + badgeHeight + gap + markLen });
+  }
+
+  return segments;
+}
+
+/** 將單一儲存格值轉為字串（保留數值 0） */
+export function formatCellValue(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return String(value);
+}
+
+/** 解析二維陣列工作表資料（略過前導空列與全空列、處理稀疏列與重複欄名） */
+export function parseSheetRows(
+  rawRows: unknown[][],
+  hasHeader: boolean,
+): { columns: string[]; excelData: Record<string, string>[] } {
+  const normalizedRows = rawRows.map((row) =>
+    Array.isArray(row) ? row.map((cell) => formatCellValue(cell)) : [],
+  );
+
+  const isRowEmpty = (row: string[]) => row.every((cell) => cell.trim() === '');
+  const firstNonEmptyIndex = normalizedRows.findIndex((row) => !isRowEmpty(row));
+  if (firstNonEmptyIndex === -1) {
+    throw new Error('工作表沒有有效資料');
+  }
+
+  const contentRows = normalizedRows.slice(firstNonEmptyIndex);
+  const maxCols = contentRows.reduce((max, row) => Math.max(max, row.length), 0);
+  if (maxCols === 0) {
+    throw new Error('工作表沒有有效欄位');
+  }
+
+  let columns: string[];
+  let dataRows: string[][];
+
+  if (hasHeader) {
+    const headerRow = contentRows[0];
+    const baseHeaders = Array.from({ length: maxCols }, (_, index) => {
+      const trimmed = (headerRow[index] ?? '').trim();
+      return trimmed !== '' ? trimmed : `欄位${index + 1}`;
+    });
+    const counts: Record<string, number> = {};
+    for (const h of baseHeaders) {
+      counts[h] = (counts[h] ?? 0) + 1;
+    }
+    columns = baseHeaders.map((h, index) =>
+      counts[h] > 1 ? `${h}（第${index + 1}欄）` : h,
+    );
+    dataRows = contentRows.slice(1).filter((row) => !isRowEmpty(row));
+  } else {
+    columns = Array.from({ length: maxCols }, (_, index) => `欄位${index + 1}`);
+    dataRows = contentRows.filter((row) => !isRowEmpty(row));
+  }
+
+  const excelData = dataRows.map((row) => {
+    const record: Record<string, string> = {};
+    columns.forEach((col, index) => {
+      record[col] = row[index] ?? '';
+    });
+    return record;
+  });
+
+  return { columns, excelData };
+}
+
+/** 清理輸出檔名（移除非法字元並補上 .pdf） */
+export function sanitizePdfFilename(name: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/\.pdf$/i, '')
+    .trim();
+  return `${cleaned || 'badges'}.pdf`;
+}
+
+/** 將元素 zIndex 正規化為 1..N（維持原有相對順序） */
+export function normalizeZOrder(elements: BadgeElement[]): BadgeElement[] {
+  const sorted = elements
+    .map((el, index) => ({ el, index }))
+    .sort((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.index - b.index);
+  const rankMap = new Map<string, number>();
+  sorted.forEach((item, idx) => rankMap.set(item.el.id, idx + 1));
+  return elements.map((el) => ({ ...el, zIndex: rankMap.get(el.id) ?? 1 }));
+}
+
+export type LayerAction = 'front' | 'back' | 'forward' | 'backward';
+
+/** 調整單一元素圖層順序 */
+export function moveElementLayer(
+  elements: BadgeElement[],
+  id: string,
+  action: LayerAction,
+): BadgeElement[] {
+  const ordered = elements
+    .map((el, index) => ({ el, index }))
+    .sort((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.index - b.index)
+    .map((item) => item.el);
+
+  const idx = ordered.findIndex((el) => el.id === id);
+  if (idx === -1) return elements;
+
+  const next = [...ordered];
+  const [target] = next.splice(idx, 1);
+
+  if (action === 'front') next.push(target);
+  else if (action === 'back') next.unshift(target);
+  else if (action === 'forward') next.splice(Math.min(ordered.length - 1, idx + 1), 0, target);
+  else next.splice(Math.max(0, idx - 1), 0, target);
+
+  const rankMap = new Map<string, number>();
+  next.forEach((el, i) => rankMap.set(el.id, i + 1));
+  return elements.map((el) => ({ ...el, zIndex: rankMap.get(el.id) ?? 1 }));
+}
+
+export interface HslaColor {
+  h: number;
+  s: number;
+  l: number;
+  a: number;
+}
+
+export function rgbToHsla(r: number, g: number, b: number, a: number): HslaColor {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  let h = 0;
+  let s = 0;
+  const l = (max + min) / 2;
+
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    switch (max) {
+      case r:
+        h = (g - b) / d + (g < b ? 6 : 0);
+        break;
+      case g:
+        h = (b - r) / d + 2;
+        break;
+      default:
+        h = (r - g) / d + 4;
+        break;
+    }
+  }
+  return {
+    h: Math.round(h * 60),
+    s: Math.round(s * 100),
+    l: Math.round(l * 100),
+    a: Math.max(0, Math.min(1, a)),
+  };
+}
+
+export function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const sn = s / 100;
+  const ln = l / 100;
+  const k = (n: number) => (n + h / 30) % 12;
+  const a = sn * Math.min(ln, 1 - ln);
+  const f = (n: number) =>
+    ln - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  return [Math.round(255 * f(0)), Math.round(255 * f(8)), Math.round(255 * f(4))];
+}
+
+/** 驗證並正規化 Hex 色碼（支援 #RGB / #RRGGBB / #RRGGBBAA），不合法回傳 null */
+export function normalizeHex(input: string): string | null {
+  const trimmed = input.trim();
+  const match = trimmed.match(/^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/);
+  if (!match) return null;
+  let hex = match[1].toLowerCase();
+  if (hex.length === 3 || hex.length === 4) {
+    hex = hex
+      .split('')
+      .map((c) => c + c)
+      .join('');
+  }
+  return `#${hex}`;
+}
+
+export function parseColor(color: string): HslaColor {
+  if (!color || color.toLowerCase() === 'transparent') {
+    return { h: 0, s: 0, l: 0, a: 0 };
+  }
+  if (color.startsWith('#')) {
+    const normalized = normalizeHex(color);
+    if (normalized) {
+      const hex = normalized.slice(1);
+      const r = parseInt(hex.substring(0, 2), 16) / 255;
+      const g = parseInt(hex.substring(2, 4), 16) / 255;
+      const b = parseInt(hex.substring(4, 6), 16) / 255;
+      const a = hex.length === 8 ? parseInt(hex.substring(6, 8), 16) / 255 : 1;
+      return rgbToHsla(r, g, b, a);
+    }
+  }
+  if (color.startsWith('rgb')) {
+    const match = color.match(
+      /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/,
+    );
+    if (match) {
+      const r = Math.max(0, Math.min(255, parseFloat(match[1]))) / 255;
+      const g = Math.max(0, Math.min(255, parseFloat(match[2]))) / 255;
+      const b = Math.max(0, Math.min(255, parseFloat(match[3]))) / 255;
+      const a = match[4] !== undefined ? parseFloat(match[4]) : 1;
+      return rgbToHsla(r, g, b, a);
+    }
+  }
+  if (color.startsWith('hsl')) {
+    const match = color.match(
+      /hsla?\(\s*([\d.]+)\s*,\s*([\d.]+)%\s*,\s*([\d.]+)%(?:\s*,\s*([\d.]+))?\s*\)/,
+    );
+    if (match) {
+      return {
+        h: Math.round(parseFloat(match[1])),
+        s: Math.round(parseFloat(match[2])),
+        l: Math.round(parseFloat(match[3])),
+        a: match[4] !== undefined ? Math.max(0, Math.min(1, parseFloat(match[4]))) : 1,
+      };
+    }
+  }
+  return { h: 0, s: 0, l: 0, a: 1 };
+}
+
+export function hslaToString(h: number, s: number, l: number, a: number): string {
+  if (a <= 0) return 'transparent';
+  const [r, g, b] = hslToRgb(h, s, l);
+  if (a >= 1) {
+    return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return `rgba(${r}, ${g}, ${b}, ${Number(a.toFixed(2))})`;
+}
+
+export function hslaToHex(h: number, s: number, l: number): string {
+  const [r, g, b] = hslToRgb(h, s, l);
+  return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** 取得 Hex 輸入框顯示文字，保留原始 Hex 避免經 HSL 取整造成色偏 */
+export function colorToHexInput(color: string): string {
+  if (!color || color.toLowerCase() === 'transparent') return 'transparent';
+  const normalized = normalizeHex(color);
+  if (normalized) return normalized;
+  const parsed = parseColor(color);
+  return parsed.a <= 0 ? 'transparent' : hslaToHex(parsed.h, parsed.s, parsed.l);
+}
+
+/** 將已驗證的 Hex 字串轉為正確輸出色碼（不經過 HSL 取整避免色偏） */
+export function hexToOutputColor(normalizedHex: string, allowTransparent: boolean): string {
+  const hex = normalizedHex.slice(1);
+  if (hex.length === 6) return normalizedHex;
+  const r = parseInt(hex.substring(0, 2), 16);
+  const g = parseInt(hex.substring(2, 4), 16);
+  const b = parseInt(hex.substring(4, 6), 16);
+  const a = parseInt(hex.substring(6, 8), 16) / 255;
+  if (a <= 0) return allowTransparent ? 'transparent' : `rgba(${r}, ${g}, ${b}, 0.01)`;
+  if (a >= 1) return `#${hex.substring(0, 6)}`;
+  return `rgba(${r}, ${g}, ${b}, ${Number(a.toFixed(2))})`;
+}
+
+export interface BadgeTemplateFile {
+  version: 1;
+  badgeConfig: BadgeConfig;
+  printConfig?: Partial<PrintConfig>;
+}
+
+const VALID_PAGE_SIZES = new Set<string>(Object.keys(PAGE_SIZES));
+const VALID_ELEMENT_TYPES = new Set<string>(['text', 'data', 'image']);
+const VALID_ALIGNS = new Set<string>(['left', 'center', 'right', 'justify']);
+const VALID_OVERFLOWS = new Set<string>(['visible', 'hidden', 'shrink', 'wrap']);
+
+/** 在匯入邊界驗證範本 JSON，失敗時拋出明確錯誤訊息 */
+export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('範本格式錯誤：內容必須為 JSON 物件');
+  }
+  const obj = raw as Record<string, unknown>;
+  const bc = obj.badgeConfig as Record<string, unknown> | undefined;
+  if (!bc || typeof bc !== 'object') {
+    throw new Error('範本格式錯誤：缺少 badgeConfig');
+  }
+  const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+  if (!isFiniteNum(bc.width) || !isFiniteNum(bc.height) || bc.width <= 0 || bc.height <= 0) {
+    throw new Error('範本格式錯誤：名牌寬高必須為正數');
+  }
+  if (!Array.isArray(bc.elements)) {
+    throw new Error('範本格式錯誤：elements 必須為陣列');
+  }
+
+  const elements: BadgeElement[] = bc.elements.map((item, idx) => {
+    if (typeof item !== 'object' || item === null) {
+      throw new Error(`範本格式錯誤：第 ${idx + 1} 個元素無效`);
+    }
+    const el = item as Record<string, unknown>;
+    if (typeof el.type !== 'string' || !VALID_ELEMENT_TYPES.has(el.type)) {
+      throw new Error(`範本格式錯誤：第 ${idx + 1} 個元素類型無效`);
+    }
+    const num = (key: string, fallback: number) =>
+      typeof el[key] === 'number' && Number.isFinite(el[key]) ? (el[key] as number) : fallback;
+    return {
+      id: typeof el.id === 'string' && el.id ? el.id : createId(),
+      type: el.type as BadgeElement['type'],
+      content: typeof el.content === 'string' ? el.content : '',
+      x: num('x', 0),
+      y: num('y', 0),
+      width: Math.max(10, num('width', 120)),
+      height: Math.max(10, num('height', 40)),
+      fontSize: Math.max(6, num('fontSize', 24)),
+      fontFamily: typeof el.fontFamily === 'string' ? el.fontFamily : FONT_OPTIONS[0].value,
+      fontWeight: typeof el.fontWeight === 'string' ? el.fontWeight : 'normal',
+      textAlign:
+        typeof el.textAlign === 'string' && VALID_ALIGNS.has(el.textAlign)
+          ? (el.textAlign as BadgeElement['textAlign'])
+          : 'left',
+      color: typeof el.color === 'string' ? el.color : '#000000',
+      backgroundColor:
+        typeof el.backgroundColor === 'string' ? el.backgroundColor : 'transparent',
+      overflow:
+        typeof el.overflow === 'string' && VALID_OVERFLOWS.has(el.overflow)
+          ? (el.overflow as BadgeElement['overflow'])
+          : 'visible',
+      imageUrl: typeof el.imageUrl === 'string' ? el.imageUrl : undefined,
+      zIndex: num('zIndex', idx + 1),
+      scale: isFiniteNum(el.scale) ? el.scale : undefined,
+      origWidth: isFiniteNum(el.origWidth) ? el.origWidth : undefined,
+      origHeight: isFiniteNum(el.origHeight) ? el.origHeight : undefined,
+    };
+  });
+
+  const badgeConfig: BadgeConfig = {
+    width: bc.width,
+    height: bc.height,
+    backgroundImage: typeof bc.backgroundImage === 'string' ? bc.backgroundImage : null,
+    bgOpacity: isFiniteNum(bc.bgOpacity) ? bc.bgOpacity : 100,
+    bgOriginalWidth: isFiniteNum(bc.bgOriginalWidth) ? bc.bgOriginalWidth : undefined,
+    bgOriginalHeight: isFiniteNum(bc.bgOriginalHeight) ? bc.bgOriginalHeight : undefined,
+    backgroundMode:
+      bc.backgroundMode === 'repeat' || bc.backgroundMode === 'custom'
+        ? bc.backgroundMode
+        : 'stretch',
+    backgroundScale: isFiniteNum(bc.backgroundScale) ? bc.backgroundScale : 100,
+    backgroundPosition:
+      typeof bc.backgroundPosition === 'string' ? bc.backgroundPosition : 'left top',
+    backgroundX: isFiniteNum(bc.backgroundX) ? bc.backgroundX : 0,
+    backgroundY: isFiniteNum(bc.backgroundY) ? bc.backgroundY : 0,
+    elements: normalizeZOrder(elements),
+  };
+
+  let printConfig: Partial<PrintConfig> | undefined;
+  if (obj.printConfig && typeof obj.printConfig === 'object') {
+    const pc = obj.printConfig as Record<string, unknown>;
+    printConfig = {
+      ...(typeof pc.pageSize === 'string' && VALID_PAGE_SIZES.has(pc.pageSize)
+        ? { pageSize: pc.pageSize as PageSizeKey }
+        : {}),
+      ...(pc.orientation === 'portrait' || pc.orientation === 'landscape'
+        ? { orientation: pc.orientation }
+        : {}),
+      ...(isFiniteNum(pc.marginTop) ? { marginTop: Math.max(0, pc.marginTop) } : {}),
+      ...(isFiniteNum(pc.marginBottom) ? { marginBottom: Math.max(0, pc.marginBottom) } : {}),
+      ...(isFiniteNum(pc.marginLeft) ? { marginLeft: Math.max(0, pc.marginLeft) } : {}),
+      ...(isFiniteNum(pc.marginRight) ? { marginRight: Math.max(0, pc.marginRight) } : {}),
+      ...(isFiniteNum(pc.spacingX) ? { spacingX: Math.max(0, pc.spacingX) } : {}),
+      ...(isFiniteNum(pc.spacingY) ? { spacingY: Math.max(0, pc.spacingY) } : {}),
+      ...(isFiniteNum(pc.extraBlankBadges)
+        ? { extraBlankBadges: Math.max(0, Math.round(pc.extraBlankBadges)) }
+        : {}),
+      ...(pc.cropMarks === 'none' || pc.cropMarks === 'dashed' || pc.cropMarks === 'marks'
+        ? { cropMarks: pc.cropMarks }
+        : {}),
+      ...(typeof pc.centerX === 'boolean' ? { centerX: pc.centerX } : {}),
+      ...(typeof pc.centerY === 'boolean' ? { centerY: pc.centerY } : {}),
+      ...(typeof pc.outputFilename === 'string' ? { outputFilename: pc.outputFilename } : {}),
+    };
+  }
+
+  return { version: 1, badgeConfig, printConfig };
+}

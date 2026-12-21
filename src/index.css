@@ -1,1 +1,48 @@
 @import "tailwindcss";
+
+/* 修正 Tailwind v4 preflight 的 img { display: block } 導致 html2canvas 文字基線下移裁切的問題 */
+@layer base {
+  img {
+    display: inline-block;
+  }
+}
+
+/* 瀏覽器原生向量列印模式樣式 */
+@media print {
+  html,
+  body,
+  #root {
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-sheet {
+    position: relative;
+    background: #ffffff;
+    overflow: hidden;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .print-sheet:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+}
+
+.print-only {
+  display: none;
+}

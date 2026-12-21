@@ -1,0 +1,310 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  INITIAL_PRINT_CONFIG,
+  calculatePrintLayout,
+  colorToHexInput,
+  decodeCsvBuffer,
+  getCropMarkSegments,
+  hexToOutputColor,
+  hslaToHex,
+  hslaToString,
+  moveElementLayer,
+  normalizeHex,
+  normalizeZOrder,
+  parseColor,
+  parseSheetRows,
+  parseTemplateJson,
+  sanitizePdfFilename,
+} from '../src/utils/badge.ts';
+import type { BadgeElement } from '../src/types.ts';
+
+describe('parseSheetRows', () => {
+  it('略過前導空列與全空列、處理稀疏陣列與重複欄名、保留 0', () => {
+    const sparse: unknown[] = [];
+    sparse[0] = '王小明';
+    sparse[2] = 0;
+
+    const result = parseSheetRows(
+      [
+        ['', '   '],
+        ['姓名', '姓名', 0],
+        sparse,
+        ['', '', ''],
+        ['林小華', '副理'],
+      ],
+      true,
+    );
+
+    assert.deepEqual(result.columns, ['姓名（第1欄）', '姓名（第2欄）', '0']);
+    assert.deepEqual(result.excelData, [
+      { '姓名（第1欄）': '王小明', '姓名（第2欄）': '', '0': '0' },
+      { '姓名（第1欄）': '林小華', '姓名（第2欄）': '副理', '0': '' },
+    ]);
+  });
+
+  it('無標題列模式自動產生欄位名稱並依最寬列補齊', () => {
+    const result = parseSheetRows(
+      [
+        ['A', 'B'],
+        ['C', 'D', 'E'],
+      ],
+      false,
+    );
+    assert.deepEqual(result.columns, ['欄位1', '欄位2', '欄位3']);
+    assert.equal(result.excelData.length, 2);
+    assert.equal(result.excelData[0]['欄位3'], '');
+    assert.equal(result.excelData[1]['欄位3'], 'E');
+  });
+
+  it('全空工作表應拋出錯誤', () => {
+    assert.throws(() => parseSheetRows([[], ['  ', null]], true), /沒有有效資料/);
+  });
+});
+
+describe('calculatePrintLayout', () => {
+  it('A4 直式排版 90x54mm 名牌（邊界 10mm）', () => {
+    const layout = calculatePrintLayout(90, 54, {
+      ...INITIAL_PRINT_CONFIG,
+      pageSize: 'A4',
+      orientation: 'portrait',
+    });
+    assert.equal(layout.fitsOnPage, true);
+    assert.equal(layout.cols, 2);
+    assert.equal(layout.rows, 5);
+    assert.equal(layout.badgesPerPage, 10);
+    assert.equal(layout.offsetX, 10);
+    assert.equal(layout.offsetY, 10);
+  });
+
+  it('A4 橫式排版與整批置中偏移計算', () => {
+    const layout = calculatePrintLayout(90, 54, {
+      ...INITIAL_PRINT_CONFIG,
+      pageSize: 'A4',
+      orientation: 'landscape',
+      spacingX: 5,
+      spacingY: 5,
+      centerX: true,
+      centerY: true,
+    });
+    assert.equal(layout.pageWidth, 297);
+    assert.equal(layout.pageHeight, 210);
+    assert.equal(layout.cols, 2); // 90*2 + 5 = 185 <= 277; 90*3 + 10 = 280 > 277
+    assert.equal(layout.rows, 3); // 54*3 + 10 = 172 <= 190
+    assert.equal(layout.offsetX, (297 - 185) / 2);
+    assert.equal(layout.offsetY, (210 - 172) / 2);
+  });
+
+  it('剛好貼齊邊界時仍應判定可放入', () => {
+    const layout = calculatePrintLayout(90, 54, {
+      ...INITIAL_PRINT_CONFIG,
+      pageSize: 'A4',
+      marginLeft: 15,
+      marginRight: 15,
+      marginTop: 13.5,
+      marginBottom: 13.5,
+      spacingX: 0,
+      spacingY: 0,
+    });
+    assert.equal(layout.fitsOnPage, true);
+    assert.equal(layout.cols, 2);
+    assert.equal(layout.rows, 5);
+  });
+
+  it('名牌大於可用區域時 fitsOnPage 應為 false 且欄列為 0', () => {
+    const layout = calculatePrintLayout(250, 100, {
+      ...INITIAL_PRINT_CONFIG,
+      pageSize: 'A4',
+      orientation: 'portrait',
+    });
+    assert.equal(layout.fitsOnPage, false);
+    assert.equal(layout.cols, 0);
+    assert.equal(layout.rows, 0);
+    assert.equal(layout.badgesPerPage, 0);
+  });
+});
+
+describe('color helpers', () => {
+  it('normalizeHex 正規化 3/4/6/8 碼並拒絕非法輸入', () => {
+    assert.equal(normalizeHex('#F0A'), '#ff00aa');
+    assert.equal(normalizeHex('123456'), '#123456');
+    assert.equal(normalizeHex('#abcd'), '#aabbccdd');
+    assert.equal(normalizeHex('#xyz'), null);
+    assert.equal(normalizeHex('#12345'), null);
+  });
+
+  it('parseColor 與 hslaToString 支援 transparent、hex、rgba、hsla', () => {
+    assert.deepEqual(parseColor('transparent'), { h: 0, s: 0, l: 0, a: 0 });
+    assert.equal(hslaToString(0, 0, 0, 0), 'transparent');
+    assert.equal(hslaToString(0, 0, 0, 1), '#000000');
+    assert.equal(hslaToString(0, 0, 100, 1), '#ffffff');
+    const c = parseColor('rgba(255, 0, 0, 0.5)');
+    assert.equal(c.h, 0);
+    assert.equal(c.s, 100);
+    assert.equal(c.l, 50);
+    assert.equal(c.a, 0.5);
+    assert.equal(hslaToHex(c.h, c.s, c.l), '#ff0000');
+    const h = parseColor('hsla(240, 100%, 50%, 0.8)');
+    assert.deepEqual(h, { h: 240, s: 100, l: 50, a: 0.8 });
+  });
+});
+
+describe('sanitizePdfFilename', () => {
+  it('移除非法字元並補齊 .pdf', () => {
+    assert.equal(sanitizePdfFilename('2026/活動:名牌?.pdf'), '2026_活動_名牌_.pdf');
+    assert.equal(sanitizePdfFilename('  '), 'badges.pdf');
+    assert.equal(sanitizePdfFilename('my-badges'), 'my-badges.pdf');
+  });
+});
+
+describe('layer ordering', () => {
+  const makeEl = (id: string, zIndex: number): BadgeElement => ({
+    id,
+    type: 'text',
+    content: id,
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 40,
+    fontSize: 20,
+    fontFamily: 'sans-serif',
+    fontWeight: 'normal',
+    textAlign: 'left',
+    color: '#000000',
+    overflow: 'visible',
+    zIndex,
+  });
+
+  it('moveElementLayer 與 normalizeZOrder 維持 1..N 連續順序', () => {
+    const els = [makeEl('a', 1), makeEl('b', 2), makeEl('c', 3)];
+    const moved = moveElementLayer(els, 'a', 'forward');
+    assert.equal(moved.find((e) => e.id === 'b')?.zIndex, 1);
+    assert.equal(moved.find((e) => e.id === 'a')?.zIndex, 2);
+    assert.equal(moved.find((e) => e.id === 'c')?.zIndex, 3);
+
+    const toFront = moveElementLayer(moved, 'b', 'front');
+    assert.equal(toFront.find((e) => e.id === 'b')?.zIndex, 3);
+
+    const toBack = moveElementLayer(toFront, 'b', 'back');
+    assert.equal(toBack.find((e) => e.id === 'b')?.zIndex, 1);
+
+    const norm = normalizeZOrder([makeEl('x', 50), makeEl('y', -10)]);
+    assert.equal(norm.find((e) => e.id === 'y')?.zIndex, 1);
+    assert.equal(norm.find((e) => e.id === 'x')?.zIndex, 2);
+  });
+});
+
+describe('parseTemplateJson', () => {
+  it('正確保留 0 值欄位並正規化元素圖層', () => {
+    const parsed = parseTemplateJson({
+      version: 1,
+      badgeConfig: {
+        width: 90,
+        height: 54,
+        backgroundImage: null,
+        bgOpacity: 0,
+        backgroundScale: 0,
+        backgroundX: 0,
+        backgroundY: 0,
+        elements: [
+          {
+            id: 'e1',
+            type: 'data',
+            content: '姓名',
+            x: 0,
+            y: 0,
+            width: 120,
+            height: 40,
+            fontSize: 24,
+            zIndex: 10,
+          },
+        ],
+      },
+      printConfig: {
+        pageSize: 'B5',
+        orientation: 'landscape',
+        extraBlankBadges: 3,
+      },
+    });
+    assert.equal(parsed.badgeConfig.bgOpacity, 0);
+    assert.equal(parsed.badgeConfig.backgroundScale, 0);
+    assert.equal(parsed.badgeConfig.elements[0].zIndex, 1);
+    assert.equal(parsed.printConfig?.pageSize, 'B5');
+    assert.equal(parsed.printConfig?.orientation, 'landscape');
+    assert.equal(parsed.printConfig?.extraBlankBadges, 3);
+  });
+
+  it('拒絕無效的範本內容', () => {
+    assert.throws(() => parseTemplateJson(null), /JSON 物件/);
+    assert.throws(() => parseTemplateJson({}), /badgeConfig/);
+    assert.throws(
+      () => parseTemplateJson({ badgeConfig: { width: -5, height: 50, elements: [] } }),
+      /正數/,
+    );
+    assert.throws(
+      () => parseTemplateJson({ badgeConfig: { width: Infinity, height: 50, elements: [] } }),
+      /正數/,
+    );
+  });
+
+  it('非有限數值欄位回退為預設值', () => {
+    const parsed = parseTemplateJson({
+      badgeConfig: {
+        width: 90,
+        height: 54,
+        bgOpacity: Number.NaN,
+        backgroundScale: Infinity,
+        elements: [],
+      },
+      printConfig: {
+        marginTop: Number.NaN,
+      },
+    });
+    assert.equal(parsed.badgeConfig.bgOpacity, 100);
+    assert.equal(parsed.badgeConfig.backgroundScale, 100);
+    assert.equal(parsed.printConfig?.marginTop, undefined);
+  });
+});
+
+describe('decodeCsvBuffer', () => {
+  it('移除 UTF-8 BOM 並保留中文字串', () => {
+    const buf = new TextEncoder().encode('\uFEFF姓名,電話\n王小明,0912345678').buffer;
+    assert.equal(decodeCsvBuffer(buf), '姓名,電話\n王小明,0912345678');
+  });
+
+  it('非 UTF-8 時自動回退 Big5 解碼', () => {
+    // "姓名" 的 Big5 位元組：A9 6D A6 57
+    const big5Bytes = new Uint8Array([0xa9, 0x6d, 0xa6, 0x57, 0x0a, 0x41, 0x2c, 0x42]);
+    assert.equal(decodeCsvBuffer(big5Bytes.buffer), '姓名\nA,B');
+  });
+});
+
+describe('hex precision helpers', () => {
+  it('colorToHexInput 與 hexToOutputColor 不經過 HSL 取整避免色偏', () => {
+    assert.equal(colorToHexInput('#1e40af'), '#1e40af');
+    assert.equal(colorToHexInput('#065f46'), '#065f46');
+    assert.equal(colorToHexInput('transparent'), 'transparent');
+    assert.equal(hexToOutputColor('#1e40af', false), '#1e40af');
+    assert.equal(hexToOutputColor('#ff000080', false), 'rgba(255, 0, 0, 0.5)');
+    assert.equal(hexToOutputColor('#00000000', true), 'transparent');
+    assert.equal(hexToOutputColor('#00000000', false), 'rgba(0, 0, 0, 0.01)');
+  });
+});
+
+describe('getCropMarkSegments', () => {
+  it('spacing=0 時不應將裁切標記畫進相鄰名牌內部', () => {
+    const segs = getCropMarkSegments(4, 2, 10, 10, 90, 54, 0, 0, 3, 1);
+    // 2x2 網格範圍為 x:[10,190], y:[10,118]，所有線段都必須完全落在網格外部
+    for (const s of segs) {
+      const insideX = Math.max(s.x1, s.x2) > 10 && Math.min(s.x1, s.x2) < 190;
+      const insideY = Math.max(s.y1, s.y2) > 10 && Math.min(s.y1, s.y2) < 118;
+      assert.equal(insideX && insideY, false, `seg inside grid: ${JSON.stringify(s)}`);
+    }
+    assert.ok(segs.length > 0);
+  });
+
+  it('spacing 足夠大時每張名牌皆保有完整 8 段角落標記', () => {
+    const segs = getCropMarkSegments(4, 2, 10, 10, 90, 54, 10, 10, 3, 1);
+    assert.equal(segs.length, 4 * 8);
+  });
+});
