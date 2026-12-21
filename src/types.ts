@@ -16,6 +16,8 @@ export interface BadgeElement {
   fontSize: number; // px
   fontFamily: string;
   fontWeight: string;
+  letterSpacing?: number; // 字距 (px)
+  lineHeight?: number; // 行距 (倍數)
   textAlign: 'left' | 'center' | 'right' | 'justify';
   color: string;
   backgroundColor?: string;

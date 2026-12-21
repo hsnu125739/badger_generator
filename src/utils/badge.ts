@@ -696,6 +696,12 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
       fontSize: Math.max(6, num('fontSize', 24)),
       fontFamily: typeof el.fontFamily === 'string' ? el.fontFamily : FONT_OPTIONS[0].value,
       fontWeight: typeof el.fontWeight === 'string' ? el.fontWeight : 'normal',
+      letterSpacing: isFiniteNum(el.letterSpacing)
+        ? Math.max(-20, Math.min(100, el.letterSpacing))
+        : undefined,
+      lineHeight: isFiniteNum(el.lineHeight)
+        ? Math.max(0.5, Math.min(5, el.lineHeight))
+        : undefined,
       textAlign:
         typeof el.textAlign === 'string' && VALID_ALIGNS.has(el.textAlign)
           ? (el.textAlign as BadgeElement['textAlign'])

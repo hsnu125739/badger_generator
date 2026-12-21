@@ -9,6 +9,7 @@ import {
   INITIAL_PRINT_CONFIG,
   parseTemplateJson,
 } from './utils/badge.ts';
+import type { FontOption } from './utils/fonts.ts';
 
 const STORAGE_KEY = 'badge-generator-template-v1';
 
@@ -50,6 +51,7 @@ function loadSavedTemplate(): {
 export default function App() {
   const [initial] = useState(loadSavedTemplate);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
+  const [customFonts, setCustomFonts] = useState<FontOption[]>([]);
   const [state, setState] = useState<AppState>({
     step: 1,
     excelData: [],
@@ -93,7 +95,7 @@ export default function App() {
   ];
 
   return (
-    <div className="h-[100dvh] overflow-hidden bg-slate-50 text-slate-900 flex flex-col">
+    <div className="h-[100dvh] overflow-hidden flex flex-col">
       <header className="no-print bg-white/95 backdrop-blur-sm px-3 sm:px-5 h-14 flex items-center justify-between border-b border-slate-200 gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
@@ -167,7 +169,18 @@ export default function App() {
             hasSavedDesign={initial.hasSavedDesign}
           />
         )}
-        {state.step === 2 && <Step2 state={state} updateState={updateState} />}
+        {state.step === 2 && (
+          <Step2
+            state={state}
+            updateState={updateState}
+            customFonts={customFonts}
+            onAddCustomFont={(font) =>
+              setCustomFonts((prev) =>
+                prev.some((f) => f.value === font.value) ? prev : [...prev, font],
+              )
+            }
+          />
+        )}
         {state.step === 3 && <Step3 state={state} updateState={updateState} />}
       </main>
     </div>

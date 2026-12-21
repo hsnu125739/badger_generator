@@ -9,8 +9,8 @@ import {
   ChevronRight,
   AlertTriangle,
 } from 'lucide-react';
-import { jsPDF } from 'jspdf';
-import html2canvas from 'html2canvas';
+import type { jsPDF as JsPdfType } from 'jspdf';
+import type html2canvasType from 'html2canvas';
 import type { AppState, CropMarkMode, Orientation, PageSizeKey } from '../types.ts';
 import type { UpdateStateFn } from '../App.tsx';
 import ElementContent from './ElementContent.tsx';
@@ -24,6 +24,7 @@ import {
   sanitizePdfFilename,
   type CropMarkSegment,
 } from '../utils/badge.ts';
+import { ensureFontsLoaded } from '../utils/fonts.ts';
 
 interface Props {
   state: AppState;
@@ -84,6 +85,7 @@ function BadgeSurface({
       style={{
         position: 'relative',
         backgroundColor: '#ffffff',
+        color: '#0f172a',
         overflow: 'hidden',
         width: `${badgeConfig.width * SCALE}px`,
         height: `${badgeConfig.height * SCALE}px`,
@@ -178,7 +180,7 @@ function CropMarkOverlay({
 
 /** 繪製整頁 vector 裁切標記到 jsPDF 頁面（避免畫進相鄰名牌） */
 function drawPdfPageCropMarks(
-  pdf: jsPDF,
+  pdf: JsPdfType,
   mode: CropMarkMode,
   count: number,
   cols: number,
@@ -324,9 +326,22 @@ export default function Step3({ state, updateState }: Props) {
     };
   }, [layout.pageWidth, layout.pageHeight]);
 
+  // 進入預覽頁時按需載入設計中使用到的雲端字型
+  useEffect(() => {
+    const families = badgeConfig.elements
+      .filter((el) => el.type === 'text' || el.type === 'data')
+      .map((el) => el.fontFamily);
+    if (families.length > 0) {
+      void ensureFontsLoaded(families);
+    }
+  }, [badgeConfig.elements]);
+
   const canExport = layout.fitsOnPage && totalBadges > 0;
 
-  const renderSingleBadgeToCanvas = async (item: BadgeItem): Promise<HTMLCanvasElement> => {
+  const renderSingleBadgeToCanvas = async (
+    item: BadgeItem,
+    h2c: typeof html2canvasType,
+  ): Promise<HTMLCanvasElement> => {
     await new Promise<void>((resolve) => {
       captureResolveRef.current = resolve;
       setCaptureItem(item);
@@ -337,7 +352,7 @@ export default function Step3({ state, updateState }: Props) {
       throw new Error('無法取得名牌渲染容器');
     }
     await waitForImages(container);
-    return html2canvas(container.firstElementChild as HTMLElement, {
+    return h2c(container.firstElementChild as HTMLElement, {
       scale: 2,
       useCORS: true,
       logging: false,
@@ -353,9 +368,15 @@ export default function Step3({ state, updateState }: Props) {
     cancelRef.current = false;
 
     try {
-      if (document.fonts?.ready) {
-        await document.fonts.ready;
-      }
+      // 按需動態載入 jsPDF 與 html2canvas，大幅縮小首屏 bundle
+      const [{ jsPDF }, { default: html2canvas }] = await Promise.all([
+        import('jspdf'),
+        import('html2canvas'),
+      ]);
+      const families = badgeConfig.elements
+        .filter((el) => el.type === 'text' || el.type === 'data')
+        .map((el) => el.fontFamily);
+      await ensureFontsLoaded(families);
       await preloadBackgroundImage(badgeConfig.backgroundImage);
 
       const baseSize = PAGE_SIZES[printConfig.pageSize];
@@ -378,7 +399,7 @@ export default function Step3({ state, updateState }: Props) {
           pdf.addPage([baseSize.width, baseSize.height], printConfig.orientation);
         }
 
-        const canvas = await renderSingleBadgeToCanvas(allBadgesData[i]);
+        const canvas = await renderSingleBadgeToCanvas(allBadgesData[i], html2canvas);
         if (cancelRef.current) break;
         const imgData = canvas.toDataURL('image/png');
         // 啟用無損 FAST 壓縮，避免大批次 PDF 膨脹成數十 MB 原始 RGB
@@ -437,12 +458,15 @@ export default function Step3({ state, updateState }: Props) {
         <div
           ref={captureRef}
           aria-hidden="true"
+          className="badge-capture-root"
           style={{
             position: 'fixed',
             left: '-10000px',
             top: 0,
             pointerEvents: 'none',
             zIndex: -1,
+            color: '#0f172a',
+            backgroundColor: '#ffffff',
           }}
         >
           {captureItem && (

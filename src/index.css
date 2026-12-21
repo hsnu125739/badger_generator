@@ -82,3 +82,12 @@
 .print-only {
   display: none;
 }
+
+/* 隔離 html2canvas 離屏渲染容器，防止繼承 Tailwind v4 的 oklch() 色碼 */
+.badge-capture-root,
+.badge-capture-root * {
+  border-color: #e5e7eb;
+  outline-color: transparent;
+  text-decoration-color: #0f172a;
+  caret-color: #0f172a;
+}

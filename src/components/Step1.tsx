@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
-import * as XLSX from 'xlsx';
+import type * as XLSXType from 'xlsx';
 import {
   UploadCloud,
   FileSpreadsheet,
@@ -34,7 +34,8 @@ const SAMPLE_ROWS: Record<string, string>[] = [
 ];
 
 function readWorkbookSheet(
-  wb: XLSX.WorkBook,
+  xlsx: typeof XLSXType,
+  wb: XLSXType.WorkBook,
   sheetName: string,
   hasHeader: boolean,
 ): { columns: string[]; excelData: Record<string, string>[] } {
@@ -42,7 +43,7 @@ function readWorkbookSheet(
   if (!ws) {
     throw new Error(`找不到工作表「${sheetName}」`);
   }
-  const rawRows = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+  const rawRows = xlsx.utils.sheet_to_json<unknown[]>(ws, {
     header: 1,
     raw: false,
     defval: '',
@@ -59,8 +60,9 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [fileName, setFileName] = useState<string | null>(null);
-  const [workbook, setWorkbook] = useState<XLSX.WorkBook | null>(null);
+  const [workbook, setWorkbook] = useState<XLSXType.WorkBook | null>(null);
   const [selectedSheet, setSelectedSheet] = useState<string>('');
+  const xlsxRef = useRef<typeof XLSXType | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const hasExistingDesign =
@@ -68,12 +70,13 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
   const hasData = state.excelData.length > 0;
 
   const applyParsedSheet = (
-    wb: XLSX.WorkBook,
+    xlsx: typeof XLSXType,
+    wb: XLSXType.WorkBook,
     sheetName: string,
     headerFlag: boolean,
     preserveDesign: boolean,
   ) => {
-    const { columns, excelData } = readWorkbookSheet(wb, sheetName, headerFlag);
+    const { columns, excelData } = readWorkbookSheet(xlsx, wb, sheetName, headerFlag);
     const allIndices = excelData.map((_, i) => i);
     setSearchQuery('');
     updateState((prev) => ({
@@ -88,15 +91,17 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
     setLoading(true);
     setError(null);
     try {
+      const xlsx = xlsxRef.current ?? (await import('xlsx'));
+      xlsxRef.current = xlsx;
       const lowerName = file.name.toLowerCase();
       const buffer = await file.arrayBuffer();
-      let wb: XLSX.WorkBook;
+      let wb: XLSXType.WorkBook;
       if (lowerName.endsWith('.csv')) {
         // CSV 支援 UTF-8 BOM 移除與 Big5 回退，並以 raw: true 讀取字串保留前導零與日期
         const text = decodeCsvBuffer(buffer);
-        wb = XLSX.read(text, { type: 'string', raw: true });
+        wb = xlsx.read(text, { type: 'string', raw: true });
       } else {
-        wb = XLSX.read(buffer, { type: 'array' });
+        wb = xlsx.read(buffer, { type: 'array' });
       }
 
       if (wb.SheetNames.length === 0) {
@@ -107,7 +112,7 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
       setFileName(file.name);
       setWorkbook(wb);
       setSelectedSheet(firstSheet);
-      applyParsedSheet(wb, firstSheet, hasHeader, keepDesign);
+      applyParsedSheet(xlsx, wb, firstSheet, hasHeader, keepDesign);
     } catch (err) {
       setError(err instanceof Error ? err.message : '解析 Excel 檔案時發生錯誤');
     } finally {
@@ -147,10 +152,10 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
 
   const handleSheetChange = (sheetName: string) => {
     setSelectedSheet(sheetName);
-    if (!workbook) return;
+    if (!workbook || !xlsxRef.current) return;
     setError(null);
     try {
-      applyParsedSheet(workbook, sheetName, hasHeader, true);
+      applyParsedSheet(xlsxRef.current, workbook, sheetName, hasHeader, true);
     } catch (err) {
       setError(err instanceof Error ? err.message : '切換工作表時發生錯誤');
     }
@@ -158,10 +163,10 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
 
   const handleHeaderToggle = (checked: boolean) => {
     setHasHeader(checked);
-    if (!workbook || !selectedSheet) return;
+    if (!workbook || !selectedSheet || !xlsxRef.current) return;
     setError(null);
     try {
-      applyParsedSheet(workbook, selectedSheet, checked, true);
+      applyParsedSheet(xlsxRef.current, workbook, selectedSheet, checked, true);
     } catch (err) {
       setError(err instanceof Error ? err.message : '重新解析標題列時發生錯誤');
     }

@@ -38,6 +38,7 @@ import {
   Circle,
   Triangle,
   Waves,
+  Scan,
 } from 'lucide-react';
 import type {
   AppState,
@@ -65,10 +66,19 @@ import {
   parseTemplateJson,
   type LayerAction,
 } from '../utils/badge.ts';
+import {
+  EXTENDED_FONT_OPTIONS,
+  ensureFontLoaded,
+  ensureFontsLoaded,
+  loadLocalFontFile,
+  type FontOption,
+} from '../utils/fonts.ts';
 
 interface Props {
   state: AppState;
   updateState: UpdateStateFn;
+  customFonts: FontOption[];
+  onAddCustomFont: (font: FontOption) => void;
 }
 
 const MAX_HISTORY = 50;
@@ -85,13 +95,14 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
-export default function Step2({ state, updateState }: Props) {
+export default function Step2({ state, updateState, customFonts, onAddCustomFont }: Props) {
   const { badgeConfig, columns, excelData, selectedRowIndices } = state;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [previewIdx, setPreviewIdx] = useState(0);
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
   const [fitZoom, setFitZoom] = useState(1);
   const [showGuides, setShowGuides] = useState(true);
+  const [showPrintGuides, setShowPrintGuides] = useState(false);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [snapGuides, setSnapGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
   const [templateMsg, setTemplateMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -105,6 +116,21 @@ export default function Step2({ state, updateState }: Props) {
   const shapeMenuRef = useRef<HTMLDivElement>(null);
   const badgeConfigRef = useRef(badgeConfig);
   badgeConfigRef.current = badgeConfig;
+
+  const allFontOptions = useMemo(
+    () => [...EXTENDED_FONT_OPTIONS, ...customFonts],
+    [customFonts],
+  );
+
+  // 進入 Step 2 或匯入範本時按需載入已使用的雲端字型
+  useEffect(() => {
+    const families = badgeConfig.elements
+      .filter((el) => el.type === 'text' || el.type === 'data')
+      .map((el) => el.fontFamily);
+    if (families.length > 0) {
+      void ensureFontsLoaded(families);
+    }
+  }, [badgeConfig.elements]);
 
   // 點擊外部或 Esc 關閉形狀選擇選單
   useEffect(() => {
@@ -683,6 +709,20 @@ export default function Step2({ state, updateState }: Props) {
               <Grid2x2 size={13} />
               <span className="hidden sm:inline">參考線</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setShowPrintGuides((v) => !v)}
+              aria-pressed={showPrintGuides}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs transition-colors cursor-pointer ${
+                showPrintGuides
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+              }`}
+              title="顯示 3mm 出血框與安全內縮框（不影響輸出）"
+            >
+              <Scan size={13} />
+              <span className="hidden sm:inline">印刷線</span>
+            </button>
             <select
               id="zoom-select"
               aria-label="畫布縮放"
@@ -718,6 +758,21 @@ export default function Step2({ state, updateState }: Props) {
               flexShrink: 0,
             }}
           >
+            {/* 3mm 印刷出血線（畫在卡片外緣 3mm，僅編輯器顯示，不影響輸出） */}
+            {showPrintGuides && (
+              <div
+                aria-hidden="true"
+                className="absolute pointer-events-none border border-dashed border-rose-500/70"
+                style={{
+                  inset: `${-3 * SCALE * effectiveZoom}px`,
+                }}
+              >
+                <span className="absolute -top-4 left-0 text-[10px] font-medium text-rose-600 whitespace-nowrap">
+                  出血線 +3mm
+                </span>
+              </div>
+            )}
+
             <div
               className="bg-white relative overflow-hidden shadow-[0_12px_36px_-12px_rgba(15,23,42,0.24)] ring-1 ring-slate-900/5"
               style={{
@@ -742,6 +797,26 @@ export default function Step2({ state, updateState }: Props) {
                     ...getBackgroundStyles(badgeConfig),
                   }}
                 />
+              )}
+
+              {/* 3mm 安全內縮框（提醒文字與重要圖示避免貼邊被裁切） */}
+              {showPrintGuides && (
+                <div
+                  aria-hidden="true"
+                  className="absolute pointer-events-none border border-dashed border-emerald-600/75"
+                  style={{
+                    inset: `${3 * SCALE}px`,
+                    zIndex: 10001,
+                    borderWidth: `${Math.max(0.75, 1.25 / effectiveZoom)}px`,
+                  }}
+                >
+                  <span
+                    className="absolute bottom-0.5 right-1 text-emerald-700 font-medium whitespace-nowrap"
+                    style={{ fontSize: `${10 / effectiveZoom}px`, lineHeight: 1 }}
+                  >
+                    安全框 -3mm
+                  </span>
+                </div>
               )}
 
               {/* 編輯用中心對齊參考線（位於背景之上、所有元素之下，不影響輸出） */}
@@ -1388,21 +1463,50 @@ export default function Step2({ state, updateState }: Props) {
                   </div>
 
                   <div>
-                    <label htmlFor="el-font" className="block text-xs text-slate-500 mb-1">
-                      字型
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="el-font" className="block text-xs text-slate-500">
+                        字型
+                      </label>
+                      <label className="text-[11px] font-medium text-indigo-600 hover:text-indigo-800 cursor-pointer">
+                        上傳本機字型
+                        <input
+                          type="file"
+                          accept=".ttf,.otf,.woff,.woff2,.ttc"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const input = e.target;
+                            const file = input.files?.[0];
+                            input.value = '';
+                            if (!file) return;
+                            try {
+                              const added = await loadLocalFontFile(file);
+                              onAddCustomFont(added);
+                              handleUpdateElement(selectedElement.id, { fontFamily: added.value });
+                              setTemplateMsg({ type: 'ok', text: `已載入字型：${added.label}（僅本次使用）` });
+                            } catch (err) {
+                              setTemplateMsg({
+                                type: 'err',
+                                text: `載入字型失敗：${err instanceof Error ? err.message : '格式不支援'}`,
+                              });
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
                     <select
                       id="el-font"
                       value={selectedElement.fontFamily}
-                      onChange={(e) =>
-                        handleUpdateElement(selectedElement.id, { fontFamily: e.target.value })
-                      }
+                      onChange={(e) => {
+                        const nextFont = e.target.value;
+                        void ensureFontLoaded(nextFont);
+                        handleUpdateElement(selectedElement.id, { fontFamily: nextFont });
+                      }}
                       className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 bg-white"
                     >
-                      {!FONT_OPTIONS.some((f) => f.value === selectedElement.fontFamily) && (
-                        <option value={selectedElement.fontFamily}>自訂字型</option>
+                      {!allFontOptions.some((f) => f.value === selectedElement.fontFamily) && (
+                        <option value={selectedElement.fontFamily}>自訂字型（需重新上傳）</option>
                       )}
-                      {FONT_OPTIONS.map((f) => (
+                      {allFontOptions.map((f) => (
                         <option key={f.value} value={f.value}>
                           {f.label}
                         </option>
@@ -1442,6 +1546,44 @@ export default function Step2({ state, updateState }: Props) {
                         <option value="bold">粗體</option>
                         <option value="lighter">細體</option>
                       </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label htmlFor="el-letter-spacing" className="block text-xs text-slate-500 mb-1">
+                        字距 (px)
+                      </label>
+                      <NumberInput
+                        id="el-letter-spacing"
+                        min={-10}
+                        max={40}
+                        step={0.5}
+                        value={selectedElement.letterSpacing ?? 0}
+                        onChange={(val) =>
+                          handleUpdateElement(selectedElement.id, { letterSpacing: val })
+                        }
+                        className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="el-line-height" className="block text-xs text-slate-500 mb-1">
+                        行距 (倍數)
+                      </label>
+                      <NumberInput
+                        id="el-line-height"
+                        min={0.6}
+                        max={4}
+                        step={0.1}
+                        value={
+                          selectedElement.lineHeight ??
+                          (selectedElement.overflow === 'wrap' ? 1.3 : 1.2)
+                        }
+                        onChange={(val) =>
+                          handleUpdateElement(selectedElement.id, { lineHeight: val })
+                        }
+                        className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      />
                     </div>
                   </div>
 

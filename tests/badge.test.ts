@@ -382,6 +382,8 @@ describe('shape, snap, glow, and rotation helpers', () => {
             width: 100,
             height: 30,
             textGlowColor: 'rgba(255, 215, 0, 0.8)',
+            letterSpacing: 3.5,
+            lineHeight: 1.6,
             rotation: -15,
           },
         ],
@@ -396,6 +398,8 @@ describe('shape, snap, glow, and rotation helpers', () => {
     assert.equal(s1.strokeStyle, 'dashed');
     const t1 = parsed.badgeConfig.elements[1];
     assert.equal(t1.textGlowColor, 'rgba(255, 215, 0, 0.8)');
+    assert.equal(t1.letterSpacing, 3.5);
+    assert.equal(t1.lineHeight, 1.6);
     assert.equal(t1.rotation, -15);
   });
 });
