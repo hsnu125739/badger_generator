@@ -142,9 +142,13 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
 
   const effectiveZoom = zoomMode === 'fit' ? fitZoom : zoomMode;
 
-  // 唯一版型更新與復原歷史入口（同步快照 badgeConfig 與 printConfig，支援範本匯入一併復原）
+  // 唯一版型更新與復原歷史入口（同步快照 badgeConfig 與 printConfig；replaceLast 用於暫時預覽切換不堆積歷史）
   const commitBadgeConfig = useCallback(
-    (updater: (prev: BadgeConfig) => BadgeConfig, printConfigPatch?: Partial<PrintConfig>) => {
+    (
+      updater: (prev: BadgeConfig) => BadgeConfig,
+      printConfigPatch?: Partial<PrintConfig>,
+      replaceLast = false,
+    ) => {
       const currentBadge = badgeConfigRef.current;
       const currentPrint = printConfigRef.current;
       const nextBadge = updater(currentBadge);
@@ -155,10 +159,12 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
           (k) => printConfigPatch[k] !== currentPrint[k],
         );
       if (nextBadge === currentBadge && !printChanged) return;
-      historyRef.current.past = [
-        ...historyRef.current.past.slice(-(MAX_HISTORY - 1)),
-        { badgeConfig: currentBadge, printConfig: currentPrint },
-      ];
+      if (!replaceLast || historyRef.current.past.length === 0) {
+        historyRef.current.past = [
+          ...historyRef.current.past.slice(-(MAX_HISTORY - 1)),
+          { badgeConfig: currentBadge, printConfig: currentPrint },
+        ];
+      }
       historyRef.current.future = [];
       badgeConfigRef.current = nextBadge;
       printConfigRef.current = nextPrint;

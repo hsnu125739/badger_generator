@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Settings,
   Trash2,
@@ -101,6 +101,7 @@ interface Props {
   onCommitBadgeConfig: (
     updater: (prev: BadgeConfig) => BadgeConfig,
     printConfigPatch?: Partial<PrintConfig>,
+    replaceLast?: boolean,
   ) => void;
   onUpdateElement: (id: string, updates: Partial<BadgeElement>) => void;
   onDeleteElement: (id: string) => void;
@@ -126,8 +127,16 @@ export default function Step2Inspector({
   onStepChange,
 }: Props) {
   const [presetColor, setPresetColor] = useState('#4f46e5');
+  const tempDecoRef = useRef<{ before: BadgeConfig; after: BadgeConfig } | null>(null);
   const badgePxWidth = badgeConfig.width * SCALE;
   const badgePxHeight = badgeConfig.height * SCALE;
+
+  // 若期間發生任何其他操作（含 Undo/Redo、編輯元素、更換紋理），結束暫時套用狀態
+  useEffect(() => {
+    if (tempDecoRef.current && badgeConfig !== tempDecoRef.current.after) {
+      tempDecoRef.current = null;
+    }
+  }, [badgeConfig]);
 
   const layersDescending = useMemo(
     () => [...badgeConfig.elements].sort((a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0)),
@@ -153,18 +162,32 @@ export default function Step2Inspector({
 
   const handleAddShapeDeco = (id: ShapeDecoId) => {
     const created = buildShapeDecoElements(id, badgeConfig.width, badgeConfig.height, presetColor);
-    // 置於既有元素最底層（但仍高於卡片背景），避免蓋住前景文字，並自動選取方便微調
-    onCommitBadgeConfig((prev) => ({
-      ...prev,
-      elements: normalizeZOrder([
-        ...created.map((el) => ({ ...el, zIndex: 0 })),
-        ...prev.elements,
-      ]),
-    }));
-    if (created[0]) {
-      onSelectElement(created[0].id);
+    const pending = tempDecoRef.current;
+    const isReplacing = pending !== null && badgeConfig === pending.after;
+    let baseSnapshot: BadgeConfig | null = null;
+    let nextSnapshot: BadgeConfig | null = null;
+
+    // 暫時套用且不自動跳離焦點；若使用者未做其他操作再點選其他裝飾，會自動復原後再套用
+    onCommitBadgeConfig(
+      (prev) => {
+        baseSnapshot = pending !== null && prev === pending.after ? pending.before : prev;
+        nextSnapshot = {
+          ...baseSnapshot,
+          elements: normalizeZOrder([
+            ...created.map((el) => ({ ...el, zIndex: 0 })),
+            ...baseSnapshot.elements,
+          ]),
+        };
+        return nextSnapshot;
+      },
+      undefined,
+      isReplacing,
+    );
+
+    if (baseSnapshot && nextSnapshot) {
+      tempDecoRef.current = { before: baseSnapshot, after: nextSnapshot };
     }
-    onSetTemplateMsg({ type: 'ok', text: '已新增可編輯形狀裝飾（可自由調整顏色、尺寸與旋轉）' });
+    onSetTemplateMsg({ type: 'ok', text: '已套用形狀裝飾（未做其他操作前可繼續切換替換）' });
   };
 
   const handleApplyStarterTemplate = (id: StarterTemplateId, label: string) => {
