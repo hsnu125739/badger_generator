@@ -605,12 +605,14 @@ export default function Step2({ state, updateState }: Props) {
                 height: `${badgePxHeight}px`,
                 transform: `scale(${effectiveZoom})`,
                 transformOrigin: 'top left',
+                isolation: 'isolate',
               }}
               onPointerDown={(e) => {
                 e.stopPropagation();
                 setSelectedId(null);
               }}
             >
+              {/* 卡片背景層（強制鎖定於最底部 z-index: 0） */}
               {badgeConfig.backgroundImage && (
                 <div
                   className="absolute inset-0 pointer-events-none"
@@ -622,9 +624,9 @@ export default function Step2({ state, updateState }: Props) {
                 />
               )}
 
-              {/* 編輯用中心對齊參考線（不影響輸出） */}
+              {/* 編輯用中心對齊參考線（位於背景之上、所有元素之下，不影響輸出） */}
               {showGuides && (
-                <div className="absolute inset-0 pointer-events-none z-[1]">
+                <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 1 }}>
                   <div
                     className="absolute top-0 bottom-0 left-1/2 border-l border-dashed border-indigo-400/40"
                     style={{ borderLeftWidth: `${Math.max(0.5, 1 / effectiveZoom)}px` }}
@@ -637,61 +639,121 @@ export default function Step2({ state, updateState }: Props) {
               )}
 
               {badgeConfig.elements.length === 0 && !badgeConfig.backgroundImage && (
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none px-4 text-center">
+                <div
+                  className="absolute inset-0 flex items-center justify-center pointer-events-none px-4 text-center"
+                  style={{ zIndex: 2 }}
+                >
                   <p className="text-[11px] text-slate-400 leading-relaxed">
                     點擊左側「文字 / 資料 / 圖片」新增元素，或在右側上傳背景圖片
                   </p>
                 </div>
               )}
 
-              {badgeConfig.elements.map((el) => {
-                const isSelected = el.id === selectedId;
-                const displayText =
-                  el.type === 'data'
-                    ? previewData !== null && Object.prototype.hasOwnProperty.call(previewData, el.content)
-                      ? previewData[el.content]
-                      : `[${el.content}]`
-                    : el.content;
+              {/* 獨立內容圖層 stacking context：任何元素的 zIndex（含置底）都強制高於卡片本身與背景 */}
+              <div
+                className="absolute inset-0"
+                style={{ zIndex: 2, isolation: 'isolate' }}
+              >
+                {badgeConfig.elements.map((el) => {
+                  const isSelected = el.id === selectedId;
+                  const displayText =
+                    el.type === 'data'
+                      ? previewData !== null && Object.prototype.hasOwnProperty.call(previewData, el.content)
+                        ? previewData[el.content]
+                        : `[${el.content}]`
+                      : el.content;
 
-                return (
-                  <Rnd
-                    key={el.id}
-                    scale={effectiveZoom}
-                    size={{ width: el.width, height: el.height }}
-                    position={{ x: el.x, y: el.y }}
-                    enableResizing={el.type !== 'image'}
-                    onDragStart={() => setSelectedId(el.id)}
-                    onResizeStart={() => setSelectedId(el.id)}
-                    onDragStop={(_e, d) => handleUpdateElement(el.id, { x: Math.round(d.x), y: Math.round(d.y) })}
-                    onResizeStop={(_e, _direction, ref, _delta, position) => {
-                      handleUpdateElement(el.id, {
-                        width: Math.max(10, Math.round(parseFloat(ref.style.width))),
-                        height: Math.max(10, Math.round(parseFloat(ref.style.height))),
-                        x: Math.round(position.x),
-                        y: Math.round(position.y),
-                      });
-                    }}
-                    bounds="parent"
-                    className={`group transition-shadow ${
-                      isSelected
-                        ? 'ring-indigo-500'
-                        : 'hover:ring-1 hover:ring-slate-400/70'
-                    }`}
-                    style={{
-                      zIndex: isSelected ? 9999 : el.zIndex,
-                      boxShadow: isSelected
-                        ? `0 0 0 ${Math.max(0.75, 1.5 / effectiveZoom)}px #4f46e5`
-                        : undefined,
-                    }}
-                    onPointerDown={(e: React.PointerEvent) => {
-                      e.stopPropagation();
-                      setSelectedId(el.id);
-                    }}
-                  >
-                    <ElementContent element={el} displayText={displayText} />
-                  </Rnd>
-                );
-              })}
+                  const isBottomWhileMultiple =
+                    badgeConfig.elements.length > 1 && el.zIndex < badgeConfig.elements.length;
+                  const invZoom = 1 / effectiveZoom;
+                  const placeTagBelow = el.y < 28 * invZoom;
+                  const handleOffset = -4 * invZoom;
+                  const handleSize = 8 * invZoom;
+                  const strokeW = Math.max(1, 2 * invZoom);
+                  const whiteHaloW = strokeW + Math.max(0.75, 1.25 * invZoom);
+
+                  return (
+                    <Rnd
+                      key={el.id}
+                      scale={effectiveZoom}
+                      size={{ width: el.width, height: el.height }}
+                      position={{ x: el.x, y: el.y }}
+                      enableResizing={el.type !== 'image'}
+                      onDragStart={() => setSelectedId(el.id)}
+                      onResizeStart={() => setSelectedId(el.id)}
+                      onDragStop={(_e, d) => handleUpdateElement(el.id, { x: Math.round(d.x), y: Math.round(d.y) })}
+                      onResizeStop={(_e, _direction, ref, _delta, position) => {
+                        handleUpdateElement(el.id, {
+                          width: Math.max(10, Math.round(parseFloat(ref.style.width))),
+                          height: Math.max(10, Math.round(parseFloat(ref.style.height))),
+                          x: Math.round(position.x),
+                          y: Math.round(position.y),
+                        });
+                      }}
+                      bounds="parent"
+                      className={`group ${
+                        isSelected ? '' : 'hover:ring-1 hover:ring-slate-400/70'
+                      }`}
+                      style={{
+                        zIndex: isSelected ? 9999 : Math.max(1, el.zIndex),
+                        boxShadow: isSelected
+                          ? `0 0 0 ${strokeW}px #4f46e5, 0 0 0 ${whiteHaloW}px rgba(255,255,255,0.92), 0 ${6 * invZoom}px ${18 * invZoom}px rgba(15,23,42,0.22)`
+                          : undefined,
+                      }}
+                      onPointerDown={(e: React.PointerEvent) => {
+                        e.stopPropagation();
+                        setSelectedId(el.id);
+                      }}
+                    >
+                      <ElementContent element={el} displayText={displayText} />
+                      {isSelected && (
+                        <>
+                          {/* 選取狀態標籤（提示目前正選取中，若非最頂層則提醒暫置頂預覽） */}
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute left-0 flex items-center whitespace-nowrap rounded bg-indigo-600 text-white font-semibold shadow-sm"
+                            style={{
+                              top: placeTagBelow ? '100%' : undefined,
+                              bottom: placeTagBelow ? undefined : '100%',
+                              marginTop: placeTagBelow ? `${6 * invZoom}px` : undefined,
+                              marginBottom: placeTagBelow ? undefined : `${6 * invZoom}px`,
+                              fontSize: `${11 * invZoom}px`,
+                              lineHeight: 1.2,
+                              padding: `${2.5 * invZoom}px ${6 * invZoom}px`,
+                            }}
+                          >
+                            {isBottomWhileMultiple
+                              ? `選取中 · #${el.zIndex}（暫置頂）`
+                              : `選取中 · #${el.zIndex}`}
+                          </div>
+
+                          {/* 四角控制點（白底靛藍框，在深色/淺色背景上皆清晰可辨） */}
+                          {[
+                            { top: handleOffset, left: handleOffset },
+                            { top: handleOffset, right: handleOffset },
+                            { bottom: handleOffset, left: handleOffset },
+                            { bottom: handleOffset, right: handleOffset },
+                          ].map((pos, idx) => (
+                            <span
+                              key={idx}
+                              aria-hidden="true"
+                              className="pointer-events-none absolute bg-white"
+                              style={{
+                                ...pos,
+                                width: `${handleSize}px`,
+                                height: `${handleSize}px`,
+                                border: `${Math.max(0.75, 1.5 * invZoom)}px solid #4f46e5`,
+                                borderRadius: `${2 * invZoom}px`,
+                                boxSizing: 'border-box',
+                              }}
+                            />
+                          ))}
+                        </>
+                      )}
+                    </Rnd>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
@@ -1332,9 +1394,17 @@ export default function Step2({ state, updateState }: Props) {
 
               {/* 通用圖層順序 */}
               <div className="pt-3 border-t border-slate-100">
-                <span className="block text-xs font-semibold text-slate-700 mb-2">
-                  圖層順序（目前 #{selectedElement.zIndex}）
-                </span>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-xs font-semibold text-slate-700">
+                    圖層順序（目前 #{selectedElement.zIndex}）
+                  </span>
+                  {badgeConfig.elements.length > 1 &&
+                    selectedElement.zIndex < badgeConfig.elements.length && (
+                      <span className="text-[11px] text-indigo-600 font-medium">
+                        選取時暫置頂
+                      </span>
+                    )}
+                </div>
                 <div className="grid grid-cols-4 gap-1.5">
                   {(
                     [

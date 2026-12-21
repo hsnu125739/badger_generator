@@ -89,8 +89,10 @@ function BadgeSurface({
         height: `${badgeConfig.height * SCALE}px`,
         boxSizing: 'border-box',
         border: showBorder ? '1px solid #e5e7eb' : 'none',
+        isolation: 'isolate',
       }}
     >
+      {/* 卡片背景層（強制鎖定於最底部 z-index: 0） */}
       {badgeConfig.backgroundImage && (
         <div
           style={{
@@ -103,26 +105,36 @@ function BadgeSurface({
           }}
         />
       )}
-      {badgeConfig.elements.map((el) => {
-        if (isBlank && el.type === 'data') return null;
-        const displayText =
-          el.type === 'data' ? (hasOwn(data, el.content) ? data[el.content] : '') : el.content;
-        return (
-          <div
-            key={el.id}
-            style={{
-              position: 'absolute',
-              left: `${el.x}px`,
-              top: `${el.y}px`,
-              width: `${el.width}px`,
-              height: `${el.height}px`,
-              zIndex: el.zIndex,
-            }}
-          >
-            <ElementContent element={el} displayText={displayText} />
-          </div>
-        );
-      })}
+      {/* 獨立內容圖層 stacking context：任何元素的 zIndex（含置底）都強制高於卡片本身與背景 */}
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          zIndex: 2,
+          isolation: 'isolate',
+        }}
+      >
+        {badgeConfig.elements.map((el) => {
+          if (isBlank && el.type === 'data') return null;
+          const displayText =
+            el.type === 'data' ? (hasOwn(data, el.content) ? data[el.content] : '') : el.content;
+          return (
+            <div
+              key={el.id}
+              style={{
+                position: 'absolute',
+                left: `${el.x}px`,
+                top: `${el.y}px`,
+                width: `${el.width}px`,
+                height: `${el.height}px`,
+                zIndex: Math.max(1, el.zIndex),
+              }}
+            >
+              <ElementContent element={el} displayText={displayText} />
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
