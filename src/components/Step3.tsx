@@ -644,15 +644,6 @@ export default function Step3({ state, updateState }: Props) {
         {/* 右側／底部：輸出設定面板 */}
         <div className="w-full lg:w-80 h-[44dvh] lg:h-full bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col z-20 shrink-0 min-h-0">
           <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => updateState({ step: 2 })}
-              className="p-1 -ml-1 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors cursor-pointer"
-              title="返回設計"
-              aria-label="返回設計"
-            >
-              <ArrowLeft size={18} />
-            </button>
             <Settings size={16} className="text-slate-500" />
             <h3 className="font-semibold text-slate-800 text-sm">輸出設定</h3>
           </div>
@@ -895,6 +886,15 @@ export default function Step3({ state, updateState }: Props) {
             <p className="text-[11px] text-slate-500 text-center leading-snug">
               列印請設：邊界「無」、縮放「100%」、背景圖形
             </p>
+
+            <button
+              type="button"
+              onClick={() => updateState({ step: 2 })}
+              className="w-full py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-indigo-700 hover:bg-slate-200/60 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft size={14} />
+              <span>上一步：返回設計名牌</span>
+            </button>
           </div>
         </div>
       </div>

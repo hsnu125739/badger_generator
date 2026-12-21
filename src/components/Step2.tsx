@@ -38,7 +38,6 @@ import {
   Circle,
   Triangle,
   Waves,
-  Scan,
 } from 'lucide-react';
 import type {
   AppState,
@@ -102,7 +101,6 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
   const [fitZoom, setFitZoom] = useState(1);
   const [showGuides, setShowGuides] = useState(true);
-  const [showPrintGuides, setShowPrintGuides] = useState(false);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [snapGuides, setSnapGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
   const [templateMsg, setTemplateMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -709,20 +707,6 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
               <Grid2x2 size={13} />
               <span className="hidden sm:inline">參考線</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setShowPrintGuides((v) => !v)}
-              aria-pressed={showPrintGuides}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs transition-colors cursor-pointer ${
-                showPrintGuides
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
-              }`}
-              title="顯示 3mm 出血框與安全內縮框（不影響輸出）"
-            >
-              <Scan size={13} />
-              <span className="hidden sm:inline">印刷線</span>
-            </button>
             <select
               id="zoom-select"
               aria-label="畫布縮放"
@@ -758,21 +742,6 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
               flexShrink: 0,
             }}
           >
-            {/* 3mm 印刷出血線（畫在卡片外緣 3mm，僅編輯器顯示，不影響輸出） */}
-            {showPrintGuides && (
-              <div
-                aria-hidden="true"
-                className="absolute pointer-events-none border border-dashed border-rose-500/70"
-                style={{
-                  inset: `${-3 * SCALE * effectiveZoom}px`,
-                }}
-              >
-                <span className="absolute -top-4 left-0 text-[10px] font-medium text-rose-600 whitespace-nowrap">
-                  出血線 +3mm
-                </span>
-              </div>
-            )}
-
             <div
               className="bg-white relative overflow-hidden shadow-[0_12px_36px_-12px_rgba(15,23,42,0.24)] ring-1 ring-slate-900/5"
               style={{
@@ -797,26 +766,6 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
                     ...getBackgroundStyles(badgeConfig),
                   }}
                 />
-              )}
-
-              {/* 3mm 安全內縮框（提醒文字與重要圖示避免貼邊被裁切） */}
-              {showPrintGuides && (
-                <div
-                  aria-hidden="true"
-                  className="absolute pointer-events-none border border-dashed border-emerald-600/75"
-                  style={{
-                    inset: `${3 * SCALE}px`,
-                    zIndex: 10001,
-                    borderWidth: `${Math.max(0.75, 1.25 / effectiveZoom)}px`,
-                  }}
-                >
-                  <span
-                    className="absolute bottom-0.5 right-1 text-emerald-700 font-medium whitespace-nowrap"
-                    style={{ fontSize: `${10 / effectiveZoom}px`, lineHeight: 1 }}
-                  >
-                    安全框 -3mm
-                  </span>
-                </div>
               )}
 
               {/* 編輯用中心對齊參考線（位於背景之上、所有元素之下，不影響輸出） */}
@@ -1026,15 +975,6 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
       <div className="w-full lg:w-80 h-[44dvh] lg:h-full bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col z-20 shrink-0 min-h-0">
         <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => updateState({ step: 1 })}
-              className="p-1 -ml-1 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors cursor-pointer"
-              title="返回匯入資料（保留目前設計）"
-              aria-label="返回匯入資料"
-            >
-              <ArrowLeft size={18} />
-            </button>
             <Settings size={16} className="text-slate-500" />
             <h3 className="font-semibold text-slate-800 text-sm">屬性設定</h3>
           </div>
@@ -2065,14 +2005,23 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
           )}
         </div>
 
-        <div className="p-3 border-t border-slate-200 bg-slate-50/80 shrink-0">
+        <div className="p-3 border-t border-slate-200 bg-slate-50/80 flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => updateState({ step: 1 })}
+            title="返回匯入資料（保留目前設計）"
+            className="px-3 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-medium transition-colors flex items-center justify-center gap-1.5 text-sm shrink-0 cursor-pointer"
+          >
+            <ArrowLeft size={15} />
+            <span>上一步</span>
+          </button>
           <button
             type="button"
             onClick={() => updateState({ step: 3 })}
-            className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 px-4 rounded-xl shadow-xs transition-colors flex items-center justify-center text-sm cursor-pointer"
+            className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 px-3 rounded-xl shadow-xs transition-colors flex items-center justify-center gap-1.5 text-sm cursor-pointer"
           >
-            <span>下一步：預覽與輸出</span>
-            <ArrowRight size={17} className="ml-2" />
+            <span>下一步：預覽輸出</span>
+            <ArrowRight size={16} />
           </button>
         </div>
       </div>
