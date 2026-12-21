@@ -174,7 +174,7 @@ export default function ColorPicker({
         aria-expanded={isOpen}
         aria-controls={isOpen ? panelId : undefined}
         aria-label={`${label}：${displayColorText}`}
-        className="w-full h-9 border border-gray-300 rounded-lg cursor-pointer flex items-center px-2 gap-2 bg-white hover:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        className="w-full h-9 border border-slate-300 rounded-lg cursor-pointer flex items-center px-2 gap-2 bg-white hover:border-indigo-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 focus-visible:border-indigo-500 transition-colors"
       >
         <span
           className="w-5 h-5 rounded border border-gray-300 shadow-sm shrink-0"

@@ -31,6 +31,7 @@ import {
   ArrowDown,
   ArrowUpToLine,
   ArrowDownToLine,
+  Grid2x2,
 } from 'lucide-react';
 import type { AppState, BadgeConfig, BadgeElement, TextOverflowMode } from '../types.ts';
 import type { UpdateStateFn } from '../App.tsx';
@@ -75,6 +76,7 @@ export default function Step2({ state, updateState }: Props) {
   const [previewIdx, setPreviewIdx] = useState(0);
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
   const [fitZoom, setFitZoom] = useState(1);
+  const [showGuides, setShowGuides] = useState(true);
   const [templateMsg, setTemplateMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [historyCounts, setHistoryCounts] = useState({ past: 0, future: 0 });
@@ -162,12 +164,13 @@ export default function Step2({ state, updateState }: Props) {
   }, [updateState, syncHistoryCounts]);
 
   const handleAddElement = (type: 'text' | 'data') => {
+    const offset = (badgeConfig.elements.length % 6) * 12;
     const newElement: BadgeElement = {
       id: createId(),
       type,
       content: type === 'text' ? '固定文字' : columns[0] || '資料欄位',
-      x: 20,
-      y: 20,
+      x: Math.min(Math.max(0, badgePxWidth - 120), 20 + offset),
+      y: Math.min(Math.max(0, badgePxHeight - 40), 20 + offset),
       width: 120,
       height: 40,
       fontSize: 24,
@@ -329,10 +332,10 @@ export default function Step2({ state, updateState }: Props) {
           bgOriginalHeight: img.height / SCALE,
         }));
       };
-      img.onerror = () => alert('無法讀取圖片，請確認檔案格式正確');
+      img.onerror = () => setTemplateMsg({ type: 'err', text: '無法讀取圖片，請確認檔案格式正確' });
       img.src = dataUrl;
     };
-    reader.onerror = () => alert('讀取背景圖片失敗');
+    reader.onerror = () => setTemplateMsg({ type: 'err', text: '讀取背景圖片失敗' });
     reader.readAsDataURL(file);
   };
 
@@ -378,10 +381,10 @@ export default function Step2({ state, updateState }: Props) {
         }));
         setSelectedId(newElement.id);
       };
-      img.onerror = () => alert('無法讀取圖片，請確認檔案格式正確');
+      img.onerror = () => setTemplateMsg({ type: 'err', text: '無法讀取圖片，請確認檔案格式正確' });
       img.src = dataUrl;
     };
-    reader.onerror = () => alert('讀取圖片失敗');
+    reader.onerror = () => setTemplateMsg({ type: 'err', text: '讀取圖片失敗' });
     reader.readAsDataURL(file);
   };
 
@@ -443,114 +446,131 @@ export default function Step2({ state, updateState }: Props) {
   );
 
   return (
-    <div className="flex-1 flex flex-col lg:flex-row overflow-hidden bg-gray-100">
+    <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
       {/* Left/Top Toolbar */}
-      <div className="w-full lg:w-16 bg-white border-b lg:border-b-0 lg:border-r border-gray-200 flex flex-row lg:flex-col items-center justify-center lg:justify-start py-2 lg:py-4 gap-2 lg:gap-3 shadow-sm z-10 shrink-0 flex-wrap px-2 lg:px-0">
+      <div className="w-full lg:w-[72px] bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-row lg:flex-col items-center justify-center lg:justify-start py-1.5 lg:py-3 gap-1 lg:gap-1.5 z-10 shrink-0 px-2 lg:px-1.5">
         <button
           type="button"
           onClick={() => handleAddElement('text')}
-          className="p-2.5 text-gray-600 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition-colors cursor-pointer"
+          className="flex flex-col items-center justify-center gap-0.5 w-14 lg:w-full py-1.5 lg:py-2 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-xl transition-colors cursor-pointer"
           title="新增文字方塊"
           aria-label="新增文字方塊"
         >
-          <Type size={22} />
+          <Type size={18} />
+          <span className="text-[10px] font-medium">文字</span>
         </button>
         <button
           type="button"
           onClick={() => handleAddElement('data')}
-          className="p-2.5 text-gray-600 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition-colors cursor-pointer"
+          className="flex flex-col items-center justify-center gap-0.5 w-14 lg:w-full py-1.5 lg:py-2 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-xl transition-colors cursor-pointer"
           title="新增資料方塊"
           aria-label="新增資料方塊"
         >
-          <Database size={22} />
+          <Database size={18} />
+          <span className="text-[10px] font-medium">資料</span>
         </button>
         <label
-          className="p-2.5 text-gray-600 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition-colors cursor-pointer"
+          className="flex flex-col items-center justify-center gap-0.5 w-14 lg:w-full py-1.5 lg:py-2 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-xl transition-colors cursor-pointer"
           title="插入圖片物件"
           aria-label="插入圖片物件"
         >
-          <ImageIcon size={22} />
+          <ImageIcon size={18} />
+          <span className="text-[10px] font-medium">圖片</span>
           <input type="file" accept="image/*" className="hidden" onChange={handleImageElementUpload} />
         </label>
 
-        <div className="w-px h-6 lg:w-8 lg:h-px bg-gray-200 my-1" />
+        <div className="w-px h-7 lg:w-9 lg:h-px bg-slate-200 mx-1 lg:mx-0 lg:my-1" />
 
         <button
           type="button"
           onClick={handleUndo}
           disabled={historyCounts.past === 0}
-          className={`p-2.5 rounded-xl transition-colors ${
+          className={`flex flex-col items-center justify-center gap-0.5 w-12 lg:w-full py-1.5 lg:py-2 rounded-xl transition-colors ${
             historyCounts.past === 0
-              ? 'text-gray-300 cursor-not-allowed'
-              : 'text-gray-600 hover:text-indigo-600 hover:bg-indigo-50 cursor-pointer'
+              ? 'text-slate-300 cursor-not-allowed'
+              : 'text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 cursor-pointer'
           }`}
           title="復原 (Ctrl+Z)"
           aria-label="復原"
         >
-          <Undo2 size={20} />
+          <Undo2 size={17} />
+          <span className="text-[10px] font-medium">復原</span>
         </button>
         <button
           type="button"
           onClick={handleRedo}
           disabled={historyCounts.future === 0}
-          className={`p-2.5 rounded-xl transition-colors ${
+          className={`flex flex-col items-center justify-center gap-0.5 w-12 lg:w-full py-1.5 lg:py-2 rounded-xl transition-colors ${
             historyCounts.future === 0
-              ? 'text-gray-300 cursor-not-allowed'
-              : 'text-gray-600 hover:text-indigo-600 hover:bg-indigo-50 cursor-pointer'
+              ? 'text-slate-300 cursor-not-allowed'
+              : 'text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 cursor-pointer'
           }`}
           title="重做 (Ctrl+Y / Ctrl+Shift+Z)"
           aria-label="重做"
         >
-          <Redo2 size={20} />
+          <Redo2 size={17} />
+          <span className="text-[10px] font-medium">重做</span>
         </button>
       </div>
 
       {/* Main Editor Column */}
-      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-        {/* Compact Canvas Bar: Preview Row Switcher + Zoom */}
-        <div className="bg-white border-b border-gray-200 px-3 lg:px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden min-w-0">
+        {/* Compact Canvas Bar */}
+        <div className="bg-white border-b border-slate-200 px-3 lg:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
           <div className="flex items-center gap-1.5">
             {previewRows.length > 0 ? (
               <>
-                <span className="text-gray-500 mr-1">預覽名單</span>
+                <span className="text-slate-500">預覽</span>
                 <button
                   type="button"
                   onClick={() => setPreviewIdx((i) => Math.max(0, i - 1))}
                   disabled={safePreviewIdx === 0}
-                  className="p-1 rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-40 cursor-pointer"
+                  className="p-1 rounded border border-slate-300 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
                   aria-label="上一筆資料"
                 >
                   <ChevronLeft size={14} />
                 </button>
-                <span className="tabular-nums font-medium text-gray-700 min-w-[6ch] text-center">
+                <span className="tabular-nums font-medium text-slate-700 min-w-[6ch] text-center">
                   {safePreviewIdx + 1} / {previewRows.length}
                 </span>
                 <button
                   type="button"
                   onClick={() => setPreviewIdx((i) => Math.min(previewRows.length - 1, i + 1))}
                   disabled={safePreviewIdx >= previewRows.length - 1}
-                  className="p-1 rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-40 cursor-pointer"
+                  className="p-1 rounded border border-slate-300 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
                   aria-label="下一筆資料"
                 >
                   <ChevronRight size={14} />
                 </button>
               </>
             ) : (
-              <span className="text-gray-400">尚未匯入名單（資料方塊將顯示欄位名稱）</span>
+              <span className="text-slate-400">尚未匯入名單</span>
             )}
           </div>
 
           <div className="flex items-center gap-2">
-            <label htmlFor="zoom-select" className="text-gray-500">
-              畫布縮放
-            </label>
+            <button
+              type="button"
+              onClick={() => setShowGuides((v) => !v)}
+              aria-pressed={showGuides}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs transition-colors cursor-pointer ${
+                showGuides
+                  ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                  : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+              }`}
+              title="顯示中心對齊參考線（不影響輸出）"
+            >
+              <Grid2x2 size={13} />
+              <span className="hidden sm:inline">參考線</span>
+            </button>
             <select
               id="zoom-select"
+              aria-label="畫布縮放"
               value={zoomMode === 'fit' ? 'fit' : String(zoomMode)}
               onChange={(e) =>
                 setZoomMode(e.target.value === 'fit' ? 'fit' : Number(e.target.value))
               }
-              className="border border-gray-300 rounded-md px-2 py-1 text-xs bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+              className="border border-slate-300 rounded-md px-2 py-1 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
             >
               {ZOOM_OPTIONS.map((opt) => (
                 <option key={String(opt)} value={String(opt)}>
@@ -558,8 +578,8 @@ export default function Step2({ state, updateState }: Props) {
                 </option>
               ))}
             </select>
-            <span className="text-gray-400 hidden sm:inline">
-              {badgeConfig.width} × {badgeConfig.height} mm
+            <span className="text-slate-400 hidden sm:inline tabular-nums">
+              {badgeConfig.width}×{badgeConfig.height} mm
             </span>
           </div>
         </div>
@@ -567,7 +587,7 @@ export default function Step2({ state, updateState }: Props) {
         {/* Main Editor Area */}
         <div
           ref={viewportRef}
-          className="flex-1 overflow-auto flex items-center justify-center p-6 lg:p-8 relative"
+          className="flex-1 min-h-0 overflow-auto thin-scroll canvas-workspace flex items-center justify-center p-6 lg:p-8 relative"
           onPointerDown={() => setSelectedId(null)}
         >
           <div
@@ -579,7 +599,7 @@ export default function Step2({ state, updateState }: Props) {
             }}
           >
             <div
-              className="bg-white shadow-2xl relative overflow-hidden"
+              className="bg-white relative overflow-hidden shadow-[0_12px_36px_-12px_rgba(15,23,42,0.24)] ring-1 ring-slate-900/5"
               style={{
                 width: `${badgePxWidth}px`,
                 height: `${badgePxHeight}px`,
@@ -601,11 +621,34 @@ export default function Step2({ state, updateState }: Props) {
                   }}
                 />
               )}
+
+              {/* 編輯用中心對齊參考線（不影響輸出） */}
+              {showGuides && (
+                <div className="absolute inset-0 pointer-events-none z-[1]">
+                  <div
+                    className="absolute top-0 bottom-0 left-1/2 border-l border-dashed border-indigo-400/40"
+                    style={{ borderLeftWidth: `${Math.max(0.5, 1 / effectiveZoom)}px` }}
+                  />
+                  <div
+                    className="absolute left-0 right-0 top-1/2 border-t border-dashed border-indigo-400/40"
+                    style={{ borderTopWidth: `${Math.max(0.5, 1 / effectiveZoom)}px` }}
+                  />
+                </div>
+              )}
+
+              {badgeConfig.elements.length === 0 && !badgeConfig.backgroundImage && (
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none px-4 text-center">
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    點擊左側「文字 / 資料 / 圖片」新增元素，或在右側上傳背景圖片
+                  </p>
+                </div>
+              )}
+
               {badgeConfig.elements.map((el) => {
                 const isSelected = el.id === selectedId;
                 const displayText =
                   el.type === 'data'
-                    ? previewData !== null && el.content in previewData
+                    ? previewData !== null && Object.prototype.hasOwnProperty.call(previewData, el.content)
                       ? previewData[el.content]
                       : `[${el.content}]`
                     : el.content;
@@ -629,29 +672,23 @@ export default function Step2({ state, updateState }: Props) {
                       });
                     }}
                     bounds="parent"
-                    className={`group ${isSelected ? 'ring-2 ring-indigo-500' : 'hover:ring-1 hover:ring-gray-300'}`}
-                    style={{ zIndex: isSelected ? 9999 : el.zIndex }}
+                    className={`group transition-shadow ${
+                      isSelected
+                        ? 'ring-indigo-500'
+                        : 'hover:ring-1 hover:ring-slate-400/70'
+                    }`}
+                    style={{
+                      zIndex: isSelected ? 9999 : el.zIndex,
+                      boxShadow: isSelected
+                        ? `0 0 0 ${Math.max(0.75, 1.5 / effectiveZoom)}px #4f46e5`
+                        : undefined,
+                    }}
                     onPointerDown={(e: React.PointerEvent) => {
                       e.stopPropagation();
                       setSelectedId(el.id);
                     }}
                   >
                     <ElementContent element={el} displayText={displayText} />
-                    {isSelected && (
-                      <button
-                        type="button"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteElement(el.id);
-                        }}
-                        title="刪除元素 (Delete)"
-                        aria-label="刪除元素"
-                        className="absolute -top-3 -right-3 bg-red-500 text-white p-1.5 rounded-full shadow hover:bg-red-600 z-50 cursor-pointer"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
                   </Rnd>
                 );
               })}
@@ -661,20 +698,20 @@ export default function Step2({ state, updateState }: Props) {
       </div>
 
       {/* Right/Bottom Properties Panel */}
-      <div className="w-full lg:w-80 h-[45vh] lg:h-full bg-white border-t lg:border-t-0 lg:border-l border-gray-200 flex flex-col shadow-lg z-20 shrink-0">
-        <div className="p-3.5 border-b border-gray-200 bg-gray-50 flex items-center justify-between">
-          <div className="flex items-center">
+      <div className="w-full lg:w-80 h-[44dvh] lg:h-full bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col z-20 shrink-0 min-h-0">
+        <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => updateState({ step: 1 })}
-              className="mr-2.5 text-gray-500 hover:text-indigo-600 transition-colors cursor-pointer"
+              className="p-1 -ml-1 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors cursor-pointer"
               title="返回匯入資料（保留目前設計）"
               aria-label="返回匯入資料"
             >
-              <ArrowLeft size={20} />
+              <ArrowLeft size={18} />
             </button>
-            <Settings size={18} className="text-gray-500 mr-2" />
-            <h3 className="font-bold text-gray-800 text-sm">屬性設定</h3>
+            <Settings size={16} className="text-slate-500" />
+            <h3 className="font-semibold text-slate-800 text-sm">屬性設定</h3>
           </div>
           <button
             type="button"
@@ -684,7 +721,7 @@ export default function Step2({ state, updateState }: Props) {
                 setSelectedId(null);
               }
             }}
-            className="text-xs text-gray-500 hover:text-red-600 flex items-center gap-1 cursor-pointer"
+            className="text-xs text-slate-500 hover:text-red-600 flex items-center gap-1 cursor-pointer"
             title="清空設計"
           >
             <RotateCcw size={13} />
@@ -692,82 +729,64 @@ export default function Step2({ state, updateState }: Props) {
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-5">
-          {!selectedElement ? (
-            <div className="space-y-5">
-              {/* 範本存取 */}
-              <div className="space-y-2 pb-4 border-b border-gray-100">
-                <h4 className="font-semibold text-gray-700 text-sm">版型範本（自動暫存於本機）</h4>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={handleExportTemplate}
-                    className="flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-medium border border-gray-300 rounded-lg bg-white hover:bg-gray-50 text-gray-700 cursor-pointer"
-                  >
-                    <Download size={14} />
-                    <span>匯出 JSON</span>
-                  </button>
-                  <label className="flex items-center justify-center gap-1.5 py-2 px-2.5 text-xs font-medium border border-gray-300 rounded-lg bg-white hover:bg-gray-50 text-gray-700 cursor-pointer">
-                    <Upload size={14} />
-                    <span>匯入 JSON</span>
-                    <input
-                      type="file"
-                      accept=".json,application/json"
-                      className="hidden"
-                      onChange={handleImportTemplate}
-                    />
-                  </label>
-                </div>
-                {templateMsg && (
-                  <p
-                    className={`text-xs ${
-                      templateMsg.type === 'err' ? 'text-red-600' : 'text-emerald-600'
-                    }`}
-                  >
-                    {templateMsg.text}
-                  </p>
-                )}
-              </div>
+        {templateMsg && (
+          <div
+            role={templateMsg.type === 'err' ? 'alert' : 'status'}
+            className={`px-4 py-2 text-xs flex items-center justify-between border-b shrink-0 ${
+              templateMsg.type === 'err'
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+            }`}
+          >
+            <span>{templateMsg.text}</span>
+            <button
+              type="button"
+              onClick={() => setTemplateMsg(null)}
+              className="ml-2 font-medium opacity-75 hover:opacity-100 cursor-pointer"
+            >
+              關閉
+            </button>
+          </div>
+        )}
 
-              {/* 尺寸設定 */}
-              <div className="space-y-3">
-                <h4 className="font-semibold text-gray-700 text-sm border-b border-gray-100 pb-1.5">
+        <div className="flex-1 min-h-0 overflow-y-auto thin-scroll p-4 space-y-4">
+          {!selectedElement ? (
+            <div className="space-y-4">
+              {/* 高頻優先：名牌尺寸 */}
+              <div className="space-y-2.5">
+                <h4 className="font-semibold text-slate-700 text-xs tracking-wide">
                   名牌尺寸 (mm)
                 </h4>
-                <div>
-                  <label htmlFor="badge-preset" className="block text-xs text-gray-500 mb-1">
-                    常見尺寸快捷
-                  </label>
-                  <select
-                    id="badge-preset"
-                    value={
-                      BADGE_PRESETS.find(
-                        (p) => p.width === badgeConfig.width && p.height === badgeConfig.height,
-                      )?.label ?? ''
+                <select
+                  id="badge-preset"
+                  aria-label="常見尺寸快捷"
+                  value={
+                    BADGE_PRESETS.find(
+                      (p) => p.width === badgeConfig.width && p.height === badgeConfig.height,
+                    )?.label ?? ''
+                  }
+                  onChange={(e) => {
+                    const preset = BADGE_PRESETS.find((p) => p.label === e.target.value);
+                    if (preset) {
+                      commitBadgeConfig((prev) => ({
+                        ...prev,
+                        width: preset.width,
+                        height: preset.height,
+                      }));
                     }
-                    onChange={(e) => {
-                      const preset = BADGE_PRESETS.find((p) => p.label === e.target.value);
-                      if (preset) {
-                        commitBadgeConfig((prev) => ({
-                          ...prev,
-                          width: preset.width,
-                          height: preset.height,
-                        }));
-                      }
-                    }}
-                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
-                  >
-                    <option value="">自訂尺寸</option>
-                    {BADGE_PRESETS.map((p) => (
-                      <option key={p.label} value={p.label}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
+                  }}
+                  className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                >
+                  <option value="">自訂尺寸</option>
+                  {BADGE_PRESETS.map((p) => (
+                    <option key={p.label} value={p.label}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+                <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label htmlFor="badge-width" className="block text-xs text-gray-500 mb-1">寬度</label>
+                    <label htmlFor="badge-width" className="block text-[11px] text-slate-500 mb-1">寬度</label>
                     <NumberInput
                       id="badge-width"
                       value={badgeConfig.width}
@@ -775,11 +794,11 @@ export default function Step2({ state, updateState }: Props) {
                       max={500}
                       step={0.1}
                       onChange={(val) => commitBadgeConfig((prev) => ({ ...prev, width: val }))}
-                      className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                      className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                     />
                   </div>
                   <div>
-                    <label htmlFor="badge-height" className="block text-xs text-gray-500 mb-1">高度</label>
+                    <label htmlFor="badge-height" className="block text-[11px] text-slate-500 mb-1">高度</label>
                     <NumberInput
                       id="badge-height"
                       value={badgeConfig.height}
@@ -787,7 +806,7 @@ export default function Step2({ state, updateState }: Props) {
                       max={500}
                       step={0.1}
                       onChange={(val) => commitBadgeConfig((prev) => ({ ...prev, height: val }))}
-                      className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                      className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                     />
                   </div>
                 </div>
@@ -1007,8 +1026,35 @@ export default function Step2({ state, updateState }: Props) {
                 </div>
               )}
 
-              <p className="text-[11px] text-gray-400 leading-relaxed pt-2 border-t border-gray-100">
-                提示：點選畫布元素後可使用方向鍵微調 1px（Shift + 方向鍵 10px）、Delete 刪除、Ctrl+D 複製、Ctrl+Z 復原。
+              {/* 版型範本存取（自動暫存於本機） */}
+              <div className="pt-3 border-t border-slate-100 space-y-2">
+                <h4 className="font-semibold text-slate-700 text-xs tracking-wide">
+                  版型範本（本機自動暫存）
+                </h4>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportTemplate}
+                    className="flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+                  >
+                    <Download size={13} />
+                    <span>匯出 JSON</span>
+                  </button>
+                  <label className="flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-50 text-slate-700 cursor-pointer">
+                    <Upload size={13} />
+                    <span>匯入 JSON</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={handleImportTemplate}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-400 leading-relaxed pt-2 border-t border-slate-100">
+                快速鍵：方向鍵微調 1px（Shift 10px）、Delete 刪除、Ctrl+D 複製、Ctrl+Z 復原。
               </p>
             </div>
           ) : (
@@ -1083,68 +1129,46 @@ export default function Step2({ state, updateState }: Props) {
                   </div>
 
                   <div>
-                    <label htmlFor="el-fontsize" className="block text-xs text-gray-500 mb-1">
-                      字體大小 (px)
+                    <label htmlFor="el-font" className="block text-xs text-slate-500 mb-1">
+                      字型
                     </label>
-                    <NumberInput
-                      id="el-fontsize"
-                      min={6}
-                      max={300}
-                      value={selectedElement.fontSize}
-                      onChange={(val) =>
-                        handleUpdateElement(selectedElement.id, { fontSize: val })
+                    <select
+                      id="el-font"
+                      value={selectedElement.fontFamily}
+                      onChange={(e) =>
+                        handleUpdateElement(selectedElement.id, { fontFamily: e.target.value })
                       }
-                      className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-                    />
+                      className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 bg-white"
+                    >
+                      {!FONT_OPTIONS.some((f) => f.value === selectedElement.fontFamily) && (
+                        <option value={selectedElement.fontFamily}>自訂字型</option>
+                      )}
+                      {FONT_OPTIONS.map((f) => (
+                        <option key={f.value} value={f.value}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-2 gap-2.5">
                     <div>
-                      <span className="block text-xs text-gray-500 mb-1">文字顏色</span>
-                      <ColorPicker
-                        label="文字顏色"
-                        color={selectedElement.color}
-                        onChange={(color) => handleUpdateElement(selectedElement.id, { color })}
-                      />
-                    </div>
-                    <div>
-                      <span className="block text-xs text-gray-500 mb-1">背景底色</span>
-                      <ColorPicker
-                        label="背景底色"
-                        color={selectedElement.backgroundColor || 'transparent'}
-                        onChange={(color) =>
-                          handleUpdateElement(selectedElement.id, { backgroundColor: color })
-                        }
-                        allowTransparent
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label htmlFor="el-font" className="block text-xs text-gray-500 mb-1">
-                        字型
+                      <label htmlFor="el-fontsize" className="block text-xs text-slate-500 mb-1">
+                        字體大小 (px)
                       </label>
-                      <select
-                        id="el-font"
-                        value={selectedElement.fontFamily}
-                        onChange={(e) =>
-                          handleUpdateElement(selectedElement.id, { fontFamily: e.target.value })
+                      <NumberInput
+                        id="el-fontsize"
+                        min={6}
+                        max={300}
+                        value={selectedElement.fontSize}
+                        onChange={(val) =>
+                          handleUpdateElement(selectedElement.id, { fontSize: val })
                         }
-                        className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-xs focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
-                      >
-                        {!FONT_OPTIONS.some((f) => f.value === selectedElement.fontFamily) && (
-                          <option value={selectedElement.fontFamily}>自訂字型</option>
-                        )}
-                        {FONT_OPTIONS.map((f) => (
-                          <option key={f.value} value={f.value}>
-                            {f.label}
-                          </option>
-                        ))}
-                      </select>
+                        className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      />
                     </div>
                     <div>
-                      <label htmlFor="el-weight" className="block text-xs text-gray-500 mb-1">
+                      <label htmlFor="el-weight" className="block text-xs text-slate-500 mb-1">
                         字重
                       </label>
                       <select
@@ -1153,12 +1177,34 @@ export default function Step2({ state, updateState }: Props) {
                         onChange={(e) =>
                           handleUpdateElement(selectedElement.id, { fontWeight: e.target.value })
                         }
-                        className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-xs focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
+                        className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 bg-white"
                       >
                         <option value="normal">一般</option>
                         <option value="bold">粗體</option>
                         <option value="lighter">細體</option>
                       </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <span className="block text-xs text-slate-500 mb-1">文字顏色</span>
+                      <ColorPicker
+                        label="文字顏色"
+                        color={selectedElement.color}
+                        onChange={(color) => handleUpdateElement(selectedElement.id, { color })}
+                      />
+                    </div>
+                    <div>
+                      <span className="block text-xs text-slate-500 mb-1">背景底色</span>
+                      <ColorPicker
+                        label="背景底色"
+                        color={selectedElement.backgroundColor || 'transparent'}
+                        onChange={(color) =>
+                          handleUpdateElement(selectedElement.id, { backgroundColor: color })
+                        }
+                        allowTransparent
+                      />
                     </div>
                   </div>
 
@@ -1257,8 +1303,8 @@ export default function Step2({ state, updateState }: Props) {
               })()}
 
               {/* 通用對齊到名牌 */}
-              <div className="pt-3 border-t border-gray-100">
-                <span className="block text-xs font-semibold text-gray-700 mb-2">對齊至名牌</span>
+              <div className="pt-3 border-t border-slate-100">
+                <span className="block text-xs font-semibold text-slate-700 mb-2">對齊至名牌</span>
                 <div className="grid grid-cols-6 gap-1">
                   {(
                     [
@@ -1276,7 +1322,7 @@ export default function Step2({ state, updateState }: Props) {
                       onClick={() => handleAlignToBadge(selectedElement.id, mode)}
                       title={title}
                       aria-label={title}
-                      className="flex justify-center py-1.5 rounded-md border border-gray-200 bg-gray-50 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-300 text-gray-600 cursor-pointer"
+                      className="flex justify-center py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 text-slate-600 cursor-pointer"
                     >
                       <Icon size={15} />
                     </button>
@@ -1285,8 +1331,8 @@ export default function Step2({ state, updateState }: Props) {
               </div>
 
               {/* 通用圖層順序 */}
-              <div className="pt-3 border-t border-gray-100">
-                <span className="block text-xs font-semibold text-gray-700 mb-2">
+              <div className="pt-3 border-t border-slate-100">
+                <span className="block text-xs font-semibold text-slate-700 mb-2">
                   圖層順序（目前 #{selectedElement.zIndex}）
                 </span>
                 <div className="grid grid-cols-4 gap-1.5">
@@ -1302,7 +1348,7 @@ export default function Step2({ state, updateState }: Props) {
                       key={action}
                       type="button"
                       onClick={() => handleLayerAction(selectedElement.id, action)}
-                      className="flex flex-col items-center gap-0.5 py-1.5 rounded-md border border-gray-200 bg-gray-50 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-300 text-gray-600 text-[10px] cursor-pointer"
+                      className="flex flex-col items-center gap-0.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 text-slate-600 text-[10px] cursor-pointer"
                     >
                       <Icon size={13} />
                       <span>{label}</span>
@@ -1312,53 +1358,53 @@ export default function Step2({ state, updateState }: Props) {
               </div>
 
               {/* 位置與尺寸微調 */}
-              <div className="pt-3 border-t border-gray-100">
-                <h4 className="text-xs font-semibold text-gray-700 mb-2">位置與尺寸微調 (px)</h4>
-                <div className="grid grid-cols-2 gap-3">
+              <div className="pt-3 border-t border-slate-100">
+                <h4 className="text-xs font-semibold text-slate-700 mb-2">位置與尺寸微調 (px)</h4>
+                <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label htmlFor="el-x" className="block text-xs text-gray-500 mb-1">X 座標</label>
+                    <label htmlFor="el-x" className="block text-[11px] text-slate-500 mb-1">X 座標</label>
                     <NumberInput
                       id="el-x"
                       min={0}
                       max={Math.max(0, Math.round(badgePxWidth - selectedElement.width))}
                       value={Math.round(selectedElement.x)}
                       onChange={(val) => handleUpdateElement(selectedElement.id, { x: val })}
-                      className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                      className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                     />
                   </div>
                   <div>
-                    <label htmlFor="el-y" className="block text-xs text-gray-500 mb-1">Y 座標</label>
+                    <label htmlFor="el-y" className="block text-[11px] text-slate-500 mb-1">Y 座標</label>
                     <NumberInput
                       id="el-y"
                       min={0}
                       max={Math.max(0, Math.round(badgePxHeight - selectedElement.height))}
                       value={Math.round(selectedElement.y)}
                       onChange={(val) => handleUpdateElement(selectedElement.id, { y: val })}
-                      className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                      className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                     />
                   </div>
                   {selectedElement.type !== 'image' && (
                     <>
                       <div>
-                        <label htmlFor="el-w" className="block text-xs text-gray-500 mb-1">寬度</label>
+                        <label htmlFor="el-w" className="block text-[11px] text-slate-500 mb-1">寬度</label>
                         <NumberInput
                           id="el-w"
                           min={10}
                           max={Math.round(badgePxWidth)}
                           value={Math.round(selectedElement.width)}
                           onChange={(val) => handleUpdateElement(selectedElement.id, { width: val })}
-                          className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                          className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                         />
                       </div>
                       <div>
-                        <label htmlFor="el-h" className="block text-xs text-gray-500 mb-1">高度</label>
+                        <label htmlFor="el-h" className="block text-[11px] text-slate-500 mb-1">高度</label>
                         <NumberInput
                           id="el-h"
                           min={10}
                           max={Math.round(badgePxHeight)}
                           value={Math.round(selectedElement.height)}
                           onChange={(val) => handleUpdateElement(selectedElement.id, { height: val })}
-                          className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                          className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                         />
                       </div>
                     </>
@@ -1369,14 +1415,14 @@ export default function Step2({ state, updateState }: Props) {
           )}
         </div>
 
-        <div className="p-3.5 border-t border-gray-200 bg-gray-50">
+        <div className="p-3 border-t border-slate-200 bg-slate-50/80 shrink-0">
           <button
             type="button"
             onClick={() => updateState({ step: 3 })}
-            className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2.5 px-4 rounded-xl shadow-md transition-colors flex items-center justify-center cursor-pointer"
+            className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 px-4 rounded-xl shadow-xs transition-colors flex items-center justify-center text-sm cursor-pointer"
           >
             <span>下一步：預覽與輸出</span>
-            <ArrowRight size={18} className="ml-2" />
+            <ArrowRight size={17} className="ml-2" />
           </button>
         </div>
       </div>

@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
+import { Check, IdCard } from 'lucide-react';
 import Step1 from './components/Step1.tsx';
 import Step2 from './components/Step2.tsx';
 import Step3 from './components/Step3.tsx';
@@ -86,35 +87,59 @@ export default function App() {
   }, [state.badgeConfig, state.printConfig]);
 
   const steps: { num: 1 | 2 | 3; label: string }[] = [
-    { num: 1, label: '1. 匯入資料' },
-    { num: 2, label: '2. 設計名牌' },
-    { num: 3, label: '3. 預覽與輸出' },
+    { num: 1, label: '匯入資料' },
+    { num: 2, label: '設計名牌' },
+    { num: 3, label: '預覽輸出' },
   ];
 
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-gray-50 flex flex-col font-sans">
-      <header className="no-print bg-white shadow-sm px-4 lg:px-6 py-3 flex flex-col sm:flex-row items-center justify-between border-b border-gray-200 gap-2 sm:gap-0 shrink-0">
-        <h1 className="text-xl font-bold text-gray-800 tracking-tight">名牌設計產生器</h1>
-        <nav aria-label="流程步驟" className="flex items-center space-x-1 sm:space-x-2 text-xs sm:text-sm font-medium text-gray-500">
-          {steps.map((item, idx) => (
-            <span key={item.num} className="flex items-center space-x-1 sm:space-x-2">
-              {idx > 0 && <span aria-hidden="true">&gt;</span>}
-              <button
-                type="button"
-                onClick={() => updateState({ step: item.num })}
-                aria-current={state.step === item.num ? 'step' : undefined}
-                className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
-                  state.step === item.num
-                    ? 'text-indigo-700 bg-indigo-50 font-semibold'
-                    : state.step > item.num
-                      ? 'text-indigo-600 hover:bg-gray-100'
-                      : 'text-gray-500 hover:bg-gray-100 hover:text-gray-700'
-                }`}
-              >
-                {item.label}
-              </button>
-            </span>
-          ))}
+    <div className="h-[100dvh] overflow-hidden bg-slate-50 text-slate-900 flex flex-col">
+      <header className="no-print bg-white/95 backdrop-blur-sm px-3 sm:px-5 h-14 flex items-center justify-between border-b border-slate-200 gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <IdCard size={18} strokeWidth={2.2} />
+          </div>
+          <h1 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight truncate">
+            名牌設計產生器
+          </h1>
+        </div>
+
+        <nav aria-label="流程步驟" className="flex items-center gap-1 sm:gap-1.5 text-xs sm:text-sm font-medium shrink-0">
+          {steps.map((item, idx) => {
+            const isCurrent = state.step === item.num;
+            const isDone = state.step > item.num;
+            return (
+              <span key={item.num} className="flex items-center gap-1 sm:gap-1.5">
+                {idx > 0 && <span className="text-slate-300 select-none" aria-hidden="true">/</span>}
+                <button
+                  type="button"
+                  onClick={() => updateState({ step: item.num })}
+                  aria-current={isCurrent ? 'step' : undefined}
+                  className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                    isCurrent
+                      ? 'bg-indigo-50 text-indigo-700 font-semibold ring-1 ring-inset ring-indigo-200'
+                      : isDone
+                        ? 'text-slate-700 hover:bg-slate-100'
+                        : 'text-slate-500 hover:bg-slate-100 hover:text-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 ${
+                      isCurrent
+                        ? 'bg-indigo-600 text-white'
+                        : isDone
+                          ? 'bg-indigo-100 text-indigo-700'
+                          : 'bg-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {isDone ? <Check size={10} strokeWidth={3} /> : item.num}
+                  </span>
+                  <span className="hidden xs:inline sm:inline">{item.label}</span>
+                  <span className="sr-only sm:hidden">{item.label}</span>
+                </button>
+              </span>
+            );
+          })}
         </nav>
       </header>
 
@@ -134,7 +159,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex-1 flex flex-col relative lg:overflow-hidden">
+      <main className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
         {state.step === 1 && (
           <Step1
             state={state}

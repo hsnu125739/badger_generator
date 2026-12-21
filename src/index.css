@@ -2,9 +2,45 @@
 
 /* 修正 Tailwind v4 preflight 的 img { display: block } 導致 html2canvas 文字基線下移裁切的問題 */
 @layer base {
+  html {
+    font-family: 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    color: #0f172a;
+    background-color: #f8fafc;
+  }
+
   img {
     display: inline-block;
   }
+
+  ::selection {
+    background-color: rgba(79, 70, 229, 0.16);
+    color: #1e1b4b;
+  }
+}
+
+/* 編輯器與預覽工作桌微細點陣底，凸顯白色名牌與紙張邊界 */
+.canvas-workspace {
+  background-color: #eef2f6;
+  background-image: radial-gradient(rgba(100, 116, 139, 0.22) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+/* 細緻捲軸，避免側欄與表格出現厚重預設捲軸 */
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background-color: #cbd5e1;
+  border-radius: 9999px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 /* 瀏覽器原生向量列印模式樣式 */

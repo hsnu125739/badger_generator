@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Download,
   Printer,
@@ -35,7 +35,8 @@ interface BadgeItem {
   isBlank: boolean;
 }
 
-const PREVIEW_PX_PER_MM = 2;
+const hasOwn = (obj: Record<string, string>, key: string) =>
+  Object.prototype.hasOwnProperty.call(obj, key);
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
@@ -105,7 +106,7 @@ function BadgeSurface({
       {badgeConfig.elements.map((el) => {
         if (isBlank && el.type === 'data') return null;
         const displayText =
-          el.type === 'data' ? (el.content in data ? data[el.content] : '') : el.content;
+          el.type === 'data' ? (hasOwn(data, el.content) ? data[el.content] : '') : el.content;
         return (
           <div
             key={el.id}
@@ -136,7 +137,7 @@ function CropMarkOverlay({
   unitScale: number;
   unit: 'px' | 'mm';
 }) {
-  const stroke = '0.6px solid #6b7280';
+  const stroke = '0.6px solid #64748b';
   return (
     <>
       {segments.map((seg, i) => {
@@ -216,12 +217,30 @@ export default function Step3({ state, updateState }: Props) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(0);
   const [captureItem, setCaptureItem] = useState<BadgeItem | null>(null);
+  const [previewPxPerMm, setPreviewPxPerMm] = useState(2);
 
+  const previewViewportRef = useRef<HTMLDivElement>(null);
   const captureRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef(false);
   const captureResolveRef = useRef<(() => void) | null>(null);
 
   const layout = calculatePrintLayout(badgeConfig.width, badgeConfig.height, printConfig);
+
+  // 依預覽視窗自動計算紙張顯示比例，確保手機、橫式與 A3 皆完整可見不溢出
+  useEffect(() => {
+    const el = previewViewportRef.current;
+    if (!el) return;
+    const updateScale = () => {
+      const availW = Math.max(120, el.clientWidth - 32);
+      const availH = Math.max(120, el.clientHeight - 32);
+      const fit = Math.min(availW / layout.pageWidth, availH / layout.pageHeight, 2.6);
+      setPreviewPxPerMm(Math.max(0.5, fit));
+    };
+    updateScale();
+    const ro = new ResizeObserver(updateScale);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [layout.pageWidth, layout.pageHeight]);
 
   const allBadgesData = useMemo<BadgeItem[]>(() => {
     const selectedRows =
@@ -394,10 +413,12 @@ export default function Step3({ state, updateState }: Props) {
     updateState((prev) => ({ printConfig: { ...prev.printConfig, ...patch } }));
   };
 
+  const dataBadgeCount = Math.max(0, totalBadges - (printConfig.extraBlankBadges ?? 0));
+
   return (
     <>
       {/* 螢幕操作介面（列印時隱藏） */}
-      <div className="no-print flex-1 flex flex-col lg:flex-row overflow-hidden bg-gray-100">
+      <div className="no-print flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         {/* 單張按需渲染的離屏容器（不可用 opacity-0，避免 html2canvas 抓到透明圖） */}
         <div
           ref={captureRef}
@@ -419,174 +440,196 @@ export default function Step3({ state, updateState }: Props) {
           )}
         </div>
 
-        {/* Main Preview Area */}
-        <div className="flex-1 overflow-auto flex flex-col items-center py-4 lg:py-6 px-4 gap-4">
-          <div className="text-center">
-            <h2 className="text-xl lg:text-2xl font-bold text-gray-800">預覽與輸出</h2>
-            <p className="text-sm text-gray-500 mt-1">
-              共 {totalBadges} 張名牌（{Math.max(0, totalBadges - (printConfig.extraBlankBadges ?? 0))} 張資料
-              {(printConfig.extraBlankBadges ?? 0) > 0 ? ` + ${printConfig.extraBlankBadges} 張空白` : ''}）
-              {layout.fitsOnPage
-                ? `，共 ${totalPages} 頁 ${printConfig.pageSize}（${printConfig.orientation === 'landscape' ? '橫式' : '直式'}）`
-                : '，目前設定無法放入任何名牌'}
-            </p>
+        {/* 左側／上方：預覽區 */}
+        <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
+          {/* 精簡摘要與翻頁列 */}
+          <div className="bg-white border-b border-slate-200 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+            <div className="text-slate-600 tabular-nums">
+              <strong className="text-slate-900">{totalBadges}</strong> 張名牌
+              <span className="text-slate-400 mx-1">·</span>
+              {dataBadgeCount} 資料
+              {(printConfig.extraBlankBadges ?? 0) > 0 && ` + ${printConfig.extraBlankBadges} 空白`}
+              {layout.fitsOnPage ? (
+                <>
+                  <span className="text-slate-400 mx-1">·</span>
+                  每頁 {layout.cols}×{layout.rows} = {layout.badgesPerPage} 張
+                  <span className="text-slate-400 mx-1">·</span>
+                  {printConfig.pageSize} {printConfig.orientation === 'landscape' ? '橫式' : '直式'}
+                  <span className="hidden sm:inline text-slate-400">
+                    （{layout.pageWidth}×{layout.pageHeight} mm）
+                  </span>
+                </>
+              ) : (
+                <span className="text-red-600 font-medium ml-1.5">無法放入紙張</span>
+              )}
+            </div>
+
+            {totalPages > 1 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
+                  disabled={safeCurrentPage === 0}
+                  className="p-1 rounded border border-slate-300 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  aria-label="上一頁"
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <span className="tabular-nums font-medium text-slate-700 min-w-[7ch] text-center">
+                  第 {safeCurrentPage + 1} / {totalPages} 頁
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages - 1, p + 1))}
+                  disabled={safeCurrentPage >= totalPages - 1}
+                  className="p-1 rounded border border-slate-300 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  aria-label="下一頁"
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
           </div>
 
-          {!layout.fitsOnPage && (
-            <div role="alert" className="max-w-lg w-full flex items-start gap-2 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">
-              <AlertTriangle size={18} className="shrink-0 mt-0.5" />
-              <span>
-                可用範圍（{Math.round(layout.availableWidth * 10) / 10} ×{' '}
-                {Math.round(layout.availableHeight * 10) / 10} mm）小於名牌尺寸（
-                {badgeConfig.width} × {badgeConfig.height} mm），請縮小名牌尺寸、調整邊界、改用更大紙張或切換為橫式。
-              </span>
+          {/* 警告列 */}
+          {(!layout.fitsOnPage || totalBadges === 0 || errorMsg) && (
+            <div className="px-4 pt-3 space-y-2 canvas-workspace shrink-0">
+              {!layout.fitsOnPage && (
+                <div role="alert" className="max-w-xl mx-auto flex items-start gap-2 bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-lg text-xs">
+                  <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+                  <span>
+                    可用範圍（{Math.round(layout.availableWidth * 10) / 10} ×{' '}
+                    {Math.round(layout.availableHeight * 10) / 10} mm）小於名牌尺寸（
+                    {badgeConfig.width} × {badgeConfig.height} mm），請縮小名牌、調小邊界、改用更大紙張或切換橫式。
+                  </span>
+                </div>
+              )}
+
+              {totalBadges === 0 && (
+                <div role="alert" className="max-w-xl mx-auto flex items-start gap-2 bg-amber-50 border border-amber-200 text-amber-800 px-3.5 py-2.5 rounded-lg text-xs">
+                  <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+                  <span>
+                    目前沒有待輸出的名牌，請返回步驟 1 匯入／勾選資料，或在右側增加「額外空白名牌」。
+                  </span>
+                </div>
+              )}
+
+              {errorMsg && (
+                <div role="alert" className="max-w-xl mx-auto bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-lg text-xs">
+                  {errorMsg}
+                </div>
+              )}
             </div>
           )}
 
-          {totalBadges === 0 && (
-            <div role="alert" className="max-w-lg w-full flex items-start gap-2 bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-xl text-sm">
-              <AlertTriangle size={18} className="shrink-0 mt-0.5" />
-              <span>
-                目前沒有任何待輸出的名牌。請返回步驟 1 匯入／勾選資料，或在右側增加「額外空白名牌數量」。
-              </span>
-            </div>
-          )}
-
-          {errorMsg && (
-            <div role="alert" className="max-w-lg w-full bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">
-              {errorMsg}
-            </div>
-          )}
-
-          {/* 翻頁控制 */}
-          {totalPages > 1 && (
-            <div className="flex items-center gap-3 bg-white border border-gray-200 rounded-full px-3 py-1.5 shadow-sm text-sm">
-              <button
-                type="button"
-                onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
-                disabled={safeCurrentPage === 0}
-                className="p-1 rounded-full hover:bg-gray-100 disabled:opacity-40 cursor-pointer"
-                aria-label="上一頁"
-              >
-                <ChevronLeft size={16} />
-              </button>
-              <span className="tabular-nums font-medium text-gray-700">
-                第 {safeCurrentPage + 1} / {totalPages} 頁
-              </span>
-              <button
-                type="button"
-                onClick={() => setCurrentPage((p) => Math.min(totalPages - 1, p + 1))}
-                disabled={safeCurrentPage >= totalPages - 1}
-                className="p-1 rounded-full hover:bg-gray-100 disabled:opacity-40 cursor-pointer"
-                aria-label="下一頁"
-              >
-                <ChevronRight size={16} />
-              </button>
-            </div>
-          )}
-
-          {/* 單頁預覽 */}
+          {/* 自適應縮放紙張預覽 */}
           <div
-            className="bg-white shadow-xl relative shrink-0"
-            style={{
-              width: `${layout.pageWidth * PREVIEW_PX_PER_MM}px`,
-              height: `${layout.pageHeight * PREVIEW_PX_PER_MM}px`,
-            }}
+            ref={previewViewportRef}
+            className="flex-1 min-h-0 overflow-hidden canvas-workspace flex items-center justify-center p-4"
           >
-            {/* 邊界虛線框 */}
             <div
-              className="absolute border border-blue-200 border-dashed pointer-events-none"
+              className="bg-white relative shrink-0 shadow-[0_10px_35px_-10px_rgba(15,23,42,0.22)] ring-1 ring-slate-900/5"
               style={{
-                top: `${printConfig.marginTop * PREVIEW_PX_PER_MM}px`,
-                bottom: `${printConfig.marginBottom * PREVIEW_PX_PER_MM}px`,
-                left: `${printConfig.marginLeft * PREVIEW_PX_PER_MM}px`,
-                right: `${printConfig.marginRight * PREVIEW_PX_PER_MM}px`,
+                width: `${layout.pageWidth * previewPxPerMm}px`,
+                height: `${layout.pageHeight * previewPxPerMm}px`,
               }}
-            />
+            >
+              {/* 邊界虛線框 */}
+              <div
+                className="absolute border border-indigo-200 border-dashed pointer-events-none"
+                style={{
+                  top: `${printConfig.marginTop * previewPxPerMm}px`,
+                  bottom: `${printConfig.marginBottom * previewPxPerMm}px`,
+                  left: `${printConfig.marginLeft * previewPxPerMm}px`,
+                  right: `${printConfig.marginRight * previewPxPerMm}px`,
+                }}
+              />
 
-            {pageBadges.map((item, idx) => {
-              const col = idx % layout.cols;
-              const row = Math.floor(idx / layout.cols);
-              const xMm = layout.offsetX + col * (badgeConfig.width + printConfig.spacingX);
-              const yMm = layout.offsetY + row * (badgeConfig.height + printConfig.spacingY);
+              {pageBadges.map((item, idx) => {
+                const col = idx % layout.cols;
+                const row = Math.floor(idx / layout.cols);
+                const xMm = layout.offsetX + col * (badgeConfig.width + printConfig.spacingX);
+                const yMm = layout.offsetY + row * (badgeConfig.height + printConfig.spacingY);
 
-              return (
-                <div
-                  key={idx}
-                  className="absolute overflow-hidden"
-                  style={{
-                    left: `${xMm * PREVIEW_PX_PER_MM}px`,
-                    top: `${yMm * PREVIEW_PX_PER_MM}px`,
-                    width: `${badgeConfig.width * PREVIEW_PX_PER_MM}px`,
-                    height: `${badgeConfig.height * PREVIEW_PX_PER_MM}px`,
-                    border:
-                      printConfig.cropMarks === 'dashed'
-                        ? '1px dashed #6b7280'
-                        : '1px solid #e5e7eb',
-                    boxSizing: 'border-box',
-                  }}
-                >
+                return (
                   <div
+                    key={idx}
+                    className="absolute overflow-hidden"
                     style={{
-                      transform: `scale(${PREVIEW_PX_PER_MM / SCALE})`,
-                      transformOrigin: 'top left',
+                      left: `${xMm * previewPxPerMm}px`,
+                      top: `${yMm * previewPxPerMm}px`,
+                      width: `${badgeConfig.width * previewPxPerMm}px`,
+                      height: `${badgeConfig.height * previewPxPerMm}px`,
+                      border:
+                        printConfig.cropMarks === 'dashed'
+                          ? '1px dashed #64748b'
+                          : '1px solid #e2e8f0',
+                      boxSizing: 'border-box',
                     }}
                   >
-                    <BadgeSurface
-                      badgeConfig={badgeConfig}
-                      data={item.data}
-                      isBlank={item.isBlank}
-                    />
+                    <div
+                      style={{
+                        transform: `scale(${previewPxPerMm / SCALE})`,
+                        transformOrigin: 'top left',
+                      }}
+                    >
+                      <BadgeSurface
+                        badgeConfig={badgeConfig}
+                        data={item.data}
+                        isBlank={item.isBlank}
+                      />
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-            {printConfig.cropMarks === 'marks' && pageBadges.length > 0 && (
-              <CropMarkOverlay
-                segments={getCropMarkSegments(
-                  pageBadges.length,
-                  layout.cols,
-                  layout.offsetX,
-                  layout.offsetY,
-                  badgeConfig.width,
-                  badgeConfig.height,
-                  printConfig.spacingX,
-                  printConfig.spacingY,
-                )}
-                unitScale={PREVIEW_PX_PER_MM}
-                unit="px"
-              />
-            )}
+                );
+              })}
+
+              {printConfig.cropMarks === 'marks' && pageBadges.length > 0 && (
+                <CropMarkOverlay
+                  segments={getCropMarkSegments(
+                    pageBadges.length,
+                    layout.cols,
+                    layout.offsetX,
+                    layout.offsetY,
+                    badgeConfig.width,
+                    badgeConfig.height,
+                    printConfig.spacingX,
+                    printConfig.spacingY,
+                  )}
+                  unitScale={previewPxPerMm}
+                  unit="px"
+                />
+              )}
+            </div>
           </div>
         </div>
 
-        {/* Right/Bottom Properties Panel */}
-        <div className="w-full lg:w-80 h-[45vh] lg:h-full bg-white border-t lg:border-t-0 lg:border-l border-gray-200 flex flex-col shadow-lg z-20 shrink-0">
-          <div className="p-3.5 border-b border-gray-200 bg-gray-50 flex items-center">
+        {/* 右側／底部：輸出設定面板 */}
+        <div className="w-full lg:w-80 h-[44dvh] lg:h-full bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col z-20 shrink-0 min-h-0">
+          <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => updateState({ step: 2 })}
-              className="mr-2.5 text-gray-500 hover:text-indigo-600 transition-colors cursor-pointer"
+              className="p-1 -ml-1 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors cursor-pointer"
               title="返回設計"
               aria-label="返回設計"
             >
-              <ArrowLeft size={20} />
+              <ArrowLeft size={18} />
             </button>
-            <Settings size={18} className="text-gray-500 mr-2" />
-            <h3 className="font-bold text-gray-800 text-sm">輸出設定</h3>
+            <Settings size={16} className="text-slate-500" />
+            <h3 className="font-semibold text-slate-800 text-sm">輸出設定</h3>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-5">
-            <div className="grid grid-cols-2 gap-3">
+          <div className="flex-1 min-h-0 overflow-y-auto thin-scroll p-4 space-y-4">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label htmlFor="page-size" className="block text-xs font-medium text-gray-600 mb-1">
+                <label htmlFor="page-size" className="block text-xs font-medium text-slate-600 mb-1">
                   紙張大小
                 </label>
                 <select
                   id="page-size"
                   value={printConfig.pageSize}
                   onChange={(e) => updatePrint({ pageSize: e.target.value as PageSizeKey })}
-                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                  className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                 >
                   {(Object.keys(PAGE_SIZES) as PageSizeKey[]).map((size) => (
                     <option key={size} value={size}>
@@ -596,14 +639,14 @@ export default function Step3({ state, updateState }: Props) {
                 </select>
               </div>
               <div>
-                <label htmlFor="page-orient" className="block text-xs font-medium text-gray-600 mb-1">
+                <label htmlFor="page-orient" className="block text-xs font-medium text-slate-600 mb-1">
                   紙張方向
                 </label>
                 <select
                   id="page-orient"
                   value={printConfig.orientation}
                   onChange={(e) => updatePrint({ orientation: e.target.value as Orientation })}
-                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                  className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                 >
                   <option value="portrait">直式</option>
                   <option value="landscape">橫式</option>
@@ -612,14 +655,14 @@ export default function Step3({ state, updateState }: Props) {
             </div>
 
             <div>
-              <label htmlFor="crop-marks" className="block text-xs font-medium text-gray-600 mb-1">
+              <label htmlFor="crop-marks" className="block text-xs font-medium text-slate-600 mb-1">
                 裁切線樣式
               </label>
               <select
                 id="crop-marks"
                 value={printConfig.cropMarks}
                 onChange={(e) => updatePrint({ cropMarks: e.target.value as CropMarkMode })}
-                className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
               >
                 <option value="none">無</option>
                 <option value="dashed">虛線外框</option>
@@ -627,199 +670,174 @@ export default function Step3({ state, updateState }: Props) {
               </select>
             </div>
 
-            <div>
-              <span className="block text-xs font-medium text-gray-600 mb-1.5">整批置中</span>
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className="text-xs font-medium text-slate-600 shrink-0">整批置中</span>
               <div className="flex gap-3">
-                <label className="flex items-center gap-1.5 text-sm text-gray-700 cursor-pointer">
+                <label className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={printConfig.centerX}
                     onChange={(e) => updatePrint({ centerX: e.target.checked })}
-                    className="w-4 h-4 text-indigo-600 rounded focus:ring-indigo-500"
+                    className="w-4 h-4 accent-indigo-600 rounded"
                   />
-                  <span>水平置中</span>
+                  <span>水平</span>
                 </label>
-                <label className="flex items-center gap-1.5 text-sm text-gray-700 cursor-pointer">
+                <label className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={printConfig.centerY}
                     onChange={(e) => updatePrint({ centerY: e.target.checked })}
-                    className="w-4 h-4 text-indigo-600 rounded focus:ring-indigo-500"
+                    className="w-4 h-4 accent-indigo-600 rounded"
                   />
-                  <span>垂直置中</span>
+                  <span>垂直</span>
                 </label>
               </div>
             </div>
 
-            <div>
-              <label htmlFor="extra-blank" className="block text-xs font-medium text-gray-600 mb-1">
-                額外空白名牌數量
-              </label>
-              <NumberInput
-                id="extra-blank"
-                value={printConfig.extraBlankBadges ?? 0}
-                min={0}
-                max={500}
-                onChange={(val) => updatePrint({ extraBlankBadges: Math.round(val) })}
-                className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-              />
-              <p className="text-[11px] text-gray-500 mt-1">在名單後方附加不含資料方塊的空白名牌</p>
-            </div>
-
-            <div>
-              <h4 className="text-xs font-semibold text-gray-700 mb-2 border-b border-gray-100 pb-1">
-                邊界設定 (mm)
-              </h4>
-              <div className="grid grid-cols-2 gap-3">
+            <div className="pt-3 border-t border-slate-100">
+              <h4 className="text-xs font-semibold text-slate-700 mb-2">邊界 (mm)</h4>
+              <div className="grid grid-cols-4 gap-2">
                 <div>
-                  <label htmlFor="m-top" className="block text-xs text-gray-500 mb-1">上邊界</label>
+                  <label htmlFor="m-top" className="block text-[11px] text-slate-500 mb-1">上</label>
                   <NumberInput
                     id="m-top"
                     min={0}
                     step={0.5}
                     value={printConfig.marginTop}
                     onChange={(val) => updatePrint({ marginTop: val })}
-                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                    className="w-full h-8 border border-slate-300 rounded-md px-1.5 text-xs text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                   />
                 </div>
                 <div>
-                  <label htmlFor="m-bottom" className="block text-xs text-gray-500 mb-1">下邊界</label>
+                  <label htmlFor="m-bottom" className="block text-[11px] text-slate-500 mb-1">下</label>
                   <NumberInput
                     id="m-bottom"
                     min={0}
                     step={0.5}
                     value={printConfig.marginBottom}
                     onChange={(val) => updatePrint({ marginBottom: val })}
-                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                    className="w-full h-8 border border-slate-300 rounded-md px-1.5 text-xs text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                   />
                 </div>
                 <div>
-                  <label htmlFor="m-left" className="block text-xs text-gray-500 mb-1">左邊界</label>
+                  <label htmlFor="m-left" className="block text-[11px] text-slate-500 mb-1">左</label>
                   <NumberInput
                     id="m-left"
                     min={0}
                     step={0.5}
                     value={printConfig.marginLeft}
                     onChange={(val) => updatePrint({ marginLeft: val })}
-                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                    className="w-full h-8 border border-slate-300 rounded-md px-1.5 text-xs text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                   />
                 </div>
                 <div>
-                  <label htmlFor="m-right" className="block text-xs text-gray-500 mb-1">右邊界</label>
+                  <label htmlFor="m-right" className="block text-[11px] text-slate-500 mb-1">右</label>
                   <NumberInput
                     id="m-right"
                     min={0}
                     step={0.5}
                     value={printConfig.marginRight}
                     onChange={(val) => updatePrint({ marginRight: val })}
-                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                    className="w-full h-8 border border-slate-300 rounded-md px-1.5 text-xs text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                   />
                 </div>
               </div>
             </div>
 
-            <div>
-              <h4 className="text-xs font-semibold text-gray-700 mb-2 border-b border-gray-100 pb-1">
-                間距設定 (mm)
-              </h4>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="sp-x" className="block text-xs text-gray-500 mb-1">水平間距</label>
-                  <NumberInput
-                    id="sp-x"
-                    min={0}
-                    step={0.5}
-                    value={printConfig.spacingX}
-                    onChange={(val) => updatePrint({ spacingX: val })}
-                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="sp-y" className="block text-xs text-gray-500 mb-1">垂直間距</label>
-                  <NumberInput
-                    id="sp-y"
-                    min={0}
-                    step={0.5}
-                    value={printConfig.spacingY}
-                    onChange={(val) => updatePrint({ spacingY: val })}
-                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-                  />
-                </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label htmlFor="sp-x" className="block text-[11px] text-slate-500 mb-1">水平間距 (mm)</label>
+                <NumberInput
+                  id="sp-x"
+                  min={0}
+                  step={0.5}
+                  value={printConfig.spacingX}
+                  onChange={(val) => updatePrint({ spacingX: val })}
+                  className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                />
+              </div>
+              <div>
+                <label htmlFor="sp-y" className="block text-[11px] text-slate-500 mb-1">垂直間距 (mm)</label>
+                <NumberInput
+                  id="sp-y"
+                  min={0}
+                  step={0.5}
+                  value={printConfig.spacingY}
+                  onChange={(val) => updatePrint({ spacingY: val })}
+                  className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                />
               </div>
             </div>
 
-            <div>
-              <label htmlFor="pdf-filename" className="block text-xs font-medium text-gray-600 mb-1">
-                PDF 檔案名稱
-              </label>
-              <input
-                id="pdf-filename"
-                type="text"
-                value={printConfig.outputFilename}
-                onChange={(e) => updatePrint({ outputFilename: e.target.value })}
-                placeholder="badges"
-                className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-              />
-              <p className="text-[11px] text-gray-400 mt-1 truncate">
-                輸出檔名：{sanitizePdfFilename(printConfig.outputFilename)}
-              </p>
-            </div>
+            <div className="pt-3 border-t border-slate-100 space-y-3">
+              <div>
+                <label htmlFor="extra-blank" className="block text-xs font-medium text-slate-600 mb-1">
+                  額外空白名牌數量
+                </label>
+                <NumberInput
+                  id="extra-blank"
+                  value={printConfig.extraBlankBadges ?? 0}
+                  min={0}
+                  max={500}
+                  onChange={(val) => updatePrint({ extraBlankBadges: Math.round(val) })}
+                  className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                />
+              </div>
 
-            <div className="bg-blue-50 p-3.5 rounded-xl border border-blue-100">
-              <h4 className="text-xs font-semibold text-blue-800 mb-1.5">版面資訊</h4>
-              <ul className="text-xs text-blue-700 space-y-1">
-                <li>
-                  紙張尺寸：{layout.pageWidth} × {layout.pageHeight} mm
-                </li>
-                <li>
-                  名牌尺寸：{badgeConfig.width} × {badgeConfig.height} mm
-                </li>
-                <li>
-                  每頁可印：{layout.cols} × {layout.rows} = {layout.badgesPerPage} 張
-                </li>
-                <li>總計頁數：{totalPages} 頁</li>
-              </ul>
+              <div>
+                <label htmlFor="pdf-filename" className="block text-xs font-medium text-slate-600 mb-1">
+                  PDF 檔案名稱
+                </label>
+                <input
+                  id="pdf-filename"
+                  type="text"
+                  value={printConfig.outputFilename}
+                  onChange={(e) => updatePrint({ outputFilename: e.target.value })}
+                  placeholder="badges"
+                  className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                />
+                <p className="text-[11px] text-slate-400 mt-1 truncate">
+                  {sanitizePdfFilename(printConfig.outputFilename)}
+                </p>
+              </div>
             </div>
           </div>
 
-          <div className="p-3.5 border-t border-gray-200 bg-gray-50 space-y-2">
+          <div className="p-3 border-t border-slate-200 bg-slate-50/80 space-y-2 shrink-0">
             <button
               type="button"
               onClick={handlePrint}
               disabled={!canExport || isGenerating}
-              className={`w-full font-bold py-2.5 px-4 rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2 ${
+              className={`w-full font-semibold py-2.5 px-4 rounded-xl shadow-xs transition-colors flex items-center justify-center gap-2 text-sm ${
                 !canExport || isGenerating
-                  ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
-                  : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  : 'bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer'
               }`}
             >
-              <Printer size={18} />
+              <Printer size={17} />
               <span>瀏覽器向量列印（推薦）</span>
             </button>
-            <p className="text-[10px] text-gray-500 text-center">
-              列印視窗請設：邊界「無」、縮放「100%」、開啟「背景圖形」
-            </p>
 
-            <div className="flex gap-2 pt-1">
+            <div className="flex gap-2">
               <button
                 type="button"
                 onClick={generatePDF}
                 disabled={!canExport || isGenerating}
-                className={`flex-1 font-semibold py-2 px-3 rounded-xl border transition-colors flex items-center justify-center gap-2 text-sm ${
+                className={`flex-1 font-medium py-2 px-3 rounded-xl border transition-colors flex items-center justify-center gap-2 text-xs sm:text-sm ${
                   !canExport || isGenerating
-                    ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed'
-                    : 'bg-indigo-600 hover:bg-indigo-700 border-indigo-600 text-white cursor-pointer'
+                    ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                    : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700 cursor-pointer'
                 }`}
               >
                 {isGenerating ? (
                   <>
-                    <Loader2 size={16} className="animate-spin" />
+                    <Loader2 size={15} className="animate-spin" />
                     <span>產生中 {progress}%</span>
                   </>
                 ) : (
                   <>
-                    <Download size={16} />
-                    <span>下載 PDF</span>
+                    <Download size={15} />
+                    <span>直接下載 PDF</span>
                   </>
                 )}
               </button>
@@ -835,6 +853,10 @@ export default function Step3({ state, updateState }: Props) {
                 </button>
               )}
             </div>
+
+            <p className="text-[11px] text-slate-500 text-center leading-snug">
+              列印請設：邊界「無」、縮放「100%」、背景圖形
+            </p>
           </div>
         </div>
       </div>
@@ -855,7 +877,6 @@ export default function Step3({ state, updateState }: Props) {
               const row = Math.floor(idx / layout.cols);
               const xMm = layout.offsetX + col * (badgeConfig.width + printConfig.spacingX);
               const yMm = layout.offsetY + row * (badgeConfig.height + printConfig.spacingY);
-              // CSS 96dpi: 1mm = 96/25.4 px ≈ 3.7795275591px
               const mmToCssPx = 96 / 25.4;
 
               return (
@@ -868,7 +889,7 @@ export default function Step3({ state, updateState }: Props) {
                     width: `${badgeConfig.width}mm`,
                     height: `${badgeConfig.height}mm`,
                     overflow: 'hidden',
-                    border: printConfig.cropMarks === 'dashed' ? '0.6px dashed #6b7280' : 'none',
+                    border: printConfig.cropMarks === 'dashed' ? '0.6px dashed #64748b' : 'none',
                     boxSizing: 'border-box',
                   }}
                 >
