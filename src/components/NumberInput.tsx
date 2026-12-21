@@ -9,6 +9,8 @@ interface NumberInputProps {
   step?: number;
   placeholder?: string;
   id?: string;
+  disabled?: boolean;
+  title?: string;
   'aria-label'?: string;
 }
 
@@ -29,13 +31,39 @@ export default function NumberInput({
   step = 1,
   placeholder = '',
   id,
+  disabled = false,
+  title,
   'aria-label': ariaLabel,
 }: NumberInputProps) {
   const [localValue, setLocalValue] = useState(String(value));
 
   useEffect(() => {
-    setLocalValue(String(value));
+    setLocalValue((prev) => {
+      const prevParsed = parseFloat(prev);
+      if (Number.isFinite(prevParsed) && prevParsed === value) return prev;
+      return String(value);
+    });
   }, [value]);
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value;
+    setLocalValue(raw);
+
+    const trimmed = raw.trim();
+    if (trimmed === '' || trimmed === '-' || trimmed === '.' || trimmed.endsWith('.')) {
+      return;
+    }
+
+    const parsed = parseFloat(trimmed);
+    if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+      return;
+    }
+
+    const rounded = roundToStepPrecision(parsed, step);
+    if (rounded !== value) {
+      onChange(rounded);
+    }
+  };
 
   const commit = () => {
     const trimmed = localValue.trim();
@@ -74,12 +102,14 @@ export default function NumberInput({
       id={id}
       type="number"
       value={localValue}
-      onChange={(e) => setLocalValue(e.target.value)}
+      onChange={handleChange}
       onBlur={commit}
       onKeyDown={handleKeyDown}
       min={Number.isFinite(min) ? min : undefined}
       max={Number.isFinite(max) ? max : undefined}
       step={step}
+      disabled={disabled}
+      title={title}
       className={className}
       placeholder={placeholder}
       aria-label={ariaLabel}

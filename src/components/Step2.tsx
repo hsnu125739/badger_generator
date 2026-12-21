@@ -1550,22 +1550,38 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label htmlFor="el-letter-spacing" className="block text-xs text-slate-500 mb-1">
-                        字距 (px)
-                      </label>
-                      <NumberInput
-                        id="el-letter-spacing"
-                        min={-10}
-                        max={40}
-                        step={0.5}
-                        value={selectedElement.letterSpacing ?? 0}
-                        onChange={(val) =>
-                          handleUpdateElement(selectedElement.id, { letterSpacing: val })
-                        }
-                        className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                      />
-                    </div>
+                    {(() => {
+                      const isJustify = selectedElement.textAlign === 'justify';
+                      return (
+                        <div>
+                          <label
+                            htmlFor="el-letter-spacing"
+                            className={`block text-xs mb-1 ${
+                              isJustify ? 'text-slate-400' : 'text-slate-500'
+                            }`}
+                          >
+                            字距 (px)
+                          </label>
+                          <NumberInput
+                            id="el-letter-spacing"
+                            min={-10}
+                            max={40}
+                            step={0.5}
+                            disabled={isJustify}
+                            title={isJustify ? '左右對齊時自動分配字距，無法手動調整' : undefined}
+                            value={selectedElement.letterSpacing ?? 0}
+                            onChange={(val) =>
+                              handleUpdateElement(selectedElement.id, { letterSpacing: val })
+                            }
+                            className={`w-full h-9 border rounded-lg px-2.5 text-sm tabular-nums focus:outline-none ${
+                              isJustify
+                                ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                                : 'border-slate-300 bg-white focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500'
+                            }`}
+                          />
+                        </div>
+                      );
+                    })()}
                     <div>
                       <label htmlFor="el-line-height" className="block text-xs text-slate-500 mb-1">
                         行距 (倍數)
