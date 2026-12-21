@@ -1,36 +1,13 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Rnd } from 'react-rnd';
 import {
-  Settings,
   Type,
   Database,
   Image as ImageIcon,
-  Trash2,
-  ArrowRight,
-  ArrowLeft,
-  AlignLeft,
-  AlignCenter,
-  AlignRight,
-  AlignJustify,
-  AlignHorizontalJustifyCenter,
-  AlignVerticalJustifyCenter,
-  AlignStartVertical,
-  AlignEndVertical,
-  AlignStartHorizontal,
-  AlignEndHorizontal,
-  Copy,
   Undo2,
   Redo2,
-  Download,
-  Upload,
-  RotateCcw,
-  Layers,
   ChevronLeft,
   ChevronRight,
-  ArrowUp,
-  ArrowDown,
-  ArrowUpToLine,
-  ArrowDownToLine,
   Grid2x2,
   Shapes,
   Minus,
@@ -39,39 +16,20 @@ import {
   Triangle,
   Waves,
 } from 'lucide-react';
-import type {
-  AppState,
-  BadgeConfig,
-  BadgeElement,
-  ShapeKind,
-  StrokeStyle,
-  TextOverflowMode,
-} from '../types.ts';
+import type { AppState, BadgeConfig, BadgeElement, PrintConfig, ShapeKind } from '../types.ts';
 import type { UpdateStateFn } from '../App.tsx';
+import BadgeSurface from './BadgeSurface.tsx';
 import ElementContent from './ElementContent.tsx';
-import NumberInput from './NumberInput.tsx';
-import ColorPicker from './ColorPicker.tsx';
+import Step2Inspector, { readImageFile, type TemplateMsg } from './Step2Inspector.tsx';
 import {
-  BADGE_PRESETS,
-  FONT_OPTIONS,
-  INITIAL_BADGE_CONFIG,
   SCALE,
   SHAPE_LABELS,
   computeSnap,
+  createBadgeElement,
   createId,
-  getBackgroundStyles,
-  moveElementLayer,
   normalizeZOrder,
-  parseTemplateJson,
-  type LayerAction,
 } from '../utils/badge.ts';
-import {
-  EXTENDED_FONT_OPTIONS,
-  ensureFontLoaded,
-  ensureFontsLoaded,
-  loadLocalFontFile,
-  type FontOption,
-} from '../utils/fonts.ts';
+import { EXTENDED_FONT_OPTIONS, type FontOption } from '../utils/fonts.ts';
 
 interface Props {
   state: AppState;
@@ -95,7 +53,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 export default function Step2({ state, updateState, customFonts, onAddCustomFont }: Props) {
-  const { badgeConfig, columns, excelData, selectedRowIndices } = state;
+  const { badgeConfig, printConfig, columns, excelData, selectedRowIndices } = state;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [previewIdx, setPreviewIdx] = useState(0);
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
@@ -103,32 +61,27 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
   const [showGuides, setShowGuides] = useState(true);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [snapGuides, setSnapGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
-  const [templateMsg, setTemplateMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [templateMsg, setTemplateMsg] = useState<TemplateMsg>(null);
 
   const [historyCounts, setHistoryCounts] = useState({ past: 0, future: 0 });
-  const historyRef = useRef<{ past: BadgeConfig[]; future: BadgeConfig[] }>({
+  const historyRef = useRef<{
+    past: { badgeConfig: BadgeConfig; printConfig: PrintConfig }[];
+    future: { badgeConfig: BadgeConfig; printConfig: PrintConfig }[];
+  }>({
     past: [],
     future: [],
   });
   const viewportRef = useRef<HTMLDivElement>(null);
   const shapeMenuRef = useRef<HTMLDivElement>(null);
   const badgeConfigRef = useRef(badgeConfig);
+  const printConfigRef = useRef(printConfig);
   badgeConfigRef.current = badgeConfig;
+  printConfigRef.current = printConfig;
 
   const allFontOptions = useMemo(
     () => [...EXTENDED_FONT_OPTIONS, ...customFonts],
     [customFonts],
   );
-
-  // 進入 Step 2 或匯入範本時按需載入已使用的雲端字型
-  useEffect(() => {
-    const families = badgeConfig.elements
-      .filter((el) => el.type === 'text' || el.type === 'data')
-      .map((el) => el.fontFamily);
-    if (families.length > 0) {
-      void ensureFontsLoaded(families);
-    }
-  }, [badgeConfig.elements]);
 
   // 點擊外部或 Esc 關閉形狀選擇選單
   useEffect(() => {
@@ -158,7 +111,9 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
 
   const previewRows = useMemo(() => {
     if (selectedRowIndices.length > 0) {
-      return selectedRowIndices.map((i) => excelData[i]).filter((r): r is Record<string, string> => r !== undefined);
+      return selectedRowIndices
+        .map((i) => excelData[i])
+        .filter((r): r is Record<string, string> => r !== undefined);
     }
     return excelData;
   }, [excelData, selectedRowIndices]);
@@ -187,17 +142,31 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
 
   const effectiveZoom = zoomMode === 'fit' ? fitZoom : zoomMode;
 
-  // 包裝版型更新：記錄 Undo 歷史並清空 Redo（避免在 state updater 內呼叫其他 setState）
+  // 唯一版型更新與復原歷史入口（同步快照 badgeConfig 與 printConfig，支援範本匯入一併復原）
   const commitBadgeConfig = useCallback(
-    (updater: (prev: BadgeConfig) => BadgeConfig) => {
-      const current = badgeConfigRef.current;
-      const next = updater(current);
-      if (next === current) return;
-      historyRef.current.past = [...historyRef.current.past.slice(-(MAX_HISTORY - 1)), current];
+    (updater: (prev: BadgeConfig) => BadgeConfig, printConfigPatch?: Partial<PrintConfig>) => {
+      const currentBadge = badgeConfigRef.current;
+      const currentPrint = printConfigRef.current;
+      const nextBadge = updater(currentBadge);
+      const nextPrint = printConfigPatch ? { ...currentPrint, ...printConfigPatch } : currentPrint;
+      const printChanged =
+        printConfigPatch !== undefined &&
+        (Object.keys(printConfigPatch) as (keyof PrintConfig)[]).some(
+          (k) => printConfigPatch[k] !== currentPrint[k],
+        );
+      if (nextBadge === currentBadge && !printChanged) return;
+      historyRef.current.past = [
+        ...historyRef.current.past.slice(-(MAX_HISTORY - 1)),
+        { badgeConfig: currentBadge, printConfig: currentPrint },
+      ];
       historyRef.current.future = [];
-      badgeConfigRef.current = next;
+      badgeConfigRef.current = nextBadge;
+      printConfigRef.current = nextPrint;
       syncHistoryCounts();
-      updateState({ badgeConfig: next });
+      updateState({
+        badgeConfig: nextBadge,
+        ...(printChanged ? { printConfig: nextPrint } : {}),
+      });
     },
     [updateState, syncHistoryCounts],
   );
@@ -207,10 +176,14 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
     if (h.past.length === 0) return;
     const previous = h.past[h.past.length - 1];
     h.past = h.past.slice(0, -1);
-    h.future = [badgeConfigRef.current, ...h.future.slice(0, MAX_HISTORY - 1)];
-    badgeConfigRef.current = previous;
+    h.future = [
+      { badgeConfig: badgeConfigRef.current, printConfig: printConfigRef.current },
+      ...h.future.slice(0, MAX_HISTORY - 1),
+    ];
+    badgeConfigRef.current = previous.badgeConfig;
+    printConfigRef.current = previous.printConfig;
     syncHistoryCounts();
-    updateState({ badgeConfig: previous });
+    updateState(previous);
   }, [updateState, syncHistoryCounts]);
 
   const handleRedo = useCallback(() => {
@@ -218,31 +191,28 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
     if (h.future.length === 0) return;
     const next = h.future[0];
     h.future = h.future.slice(1);
-    h.past = [...h.past.slice(-(MAX_HISTORY - 1)), badgeConfigRef.current];
-    badgeConfigRef.current = next;
+    h.past = [
+      ...h.past.slice(-(MAX_HISTORY - 1)),
+      { badgeConfig: badgeConfigRef.current, printConfig: printConfigRef.current },
+    ];
+    badgeConfigRef.current = next.badgeConfig;
+    printConfigRef.current = next.printConfig;
     syncHistoryCounts();
-    updateState({ badgeConfig: next });
+    updateState(next);
   }, [updateState, syncHistoryCounts]);
 
   const handleAddElement = (type: 'text' | 'data') => {
-    const offset = (badgeConfig.elements.length % 6) * 12;
-    const newElement: BadgeElement = {
-      id: createId(),
+    const count = badgeConfigRef.current.elements.length;
+    const offset = (count % 6) * 12;
+    const newElement = createBadgeElement({
       type,
       content: type === 'text' ? '固定文字' : columns[0] || '資料欄位',
       x: Math.min(Math.max(0, badgePxWidth - 120), 20 + offset),
       y: Math.min(Math.max(0, badgePxHeight - 40), 20 + offset),
       width: 120,
       height: 40,
-      fontSize: 24,
-      fontFamily: FONT_OPTIONS[0].value,
-      fontWeight: 'normal',
-      textAlign: 'left',
-      color: '#000000',
-      backgroundColor: 'transparent',
-      overflow: 'visible',
-      zIndex: badgeConfig.elements.length + 1,
-    };
+      zIndex: count + 1,
+    });
     commitBadgeConfig((prev) => ({
       ...prev,
       elements: normalizeZOrder([...prev.elements, newElement]),
@@ -252,47 +222,51 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
 
   const handleUpdateElement = useCallback(
     (id: string, updates: Partial<BadgeElement>) => {
-      commitBadgeConfig((prev) => ({
-        ...prev,
-        elements: prev.elements.map((el) => (el.id === id ? { ...el, ...updates } : el)),
-      }));
+      commitBadgeConfig((prev) => {
+        const target = prev.elements.find((el) => el.id === id);
+        if (!target) return prev;
+        const changed = (Object.keys(updates) as (keyof BadgeElement)[]).some(
+          (key) => target[key] !== updates[key],
+        );
+        if (!changed) return prev;
+        return {
+          ...prev,
+          elements: prev.elements.map((el) => (el.id === id ? { ...el, ...updates } : el)),
+        };
+      });
     },
     [commitBadgeConfig],
   );
 
   const handleDeleteElement = useCallback(
     (id: string) => {
-      commitBadgeConfig((prev) => ({
-        ...prev,
-        elements: normalizeZOrder(prev.elements.filter((el) => el.id !== id)),
-      }));
+      commitBadgeConfig((prev) => {
+        if (!prev.elements.some((el) => el.id === id)) return prev;
+        return {
+          ...prev,
+          elements: normalizeZOrder(prev.elements.filter((el) => el.id !== id)),
+        };
+      });
       setSelectedId((curr) => (curr === id ? null : curr));
     },
     [commitBadgeConfig],
   );
 
   const handleAddShape = (kind: ShapeKind) => {
-    const offset = (badgeConfig.elements.length % 6) * 10;
+    const count = badgeConfigRef.current.elements.length;
+    const offset = (count % 6) * 10;
     const isLine = kind === 'line';
     const isWave = kind === 'wave';
     const width = isWave ? badgePxWidth : isLine ? 180 : 120;
     const height = isLine ? 16 : isWave ? 56 : kind === 'rect' ? 60 : 80;
-    const newElement: BadgeElement = {
-      id: createId(),
+    const newElement = createBadgeElement({
       type: 'shape',
       content: SHAPE_LABELS[kind],
       x: isWave ? 0 : Math.round((badgePxWidth - width) / 2) + offset,
       y: isWave ? badgePxHeight - height : Math.round((badgePxHeight - height) / 2) + offset,
       width,
       height,
-      fontSize: 24,
-      fontFamily: FONT_OPTIONS[0].value,
-      fontWeight: 'normal',
-      textAlign: 'left',
-      color: '#000000',
-      overflow: 'visible',
-      rotation: 0,
-      zIndex: badgeConfig.elements.length + 1,
+      zIndex: count + 1,
       shapeKind: kind,
       fillColor: isLine ? 'transparent' : '#4f46e5',
       strokeColor: isLine ? '#4f46e5' : 'transparent',
@@ -301,7 +275,7 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
       borderRadius: kind === 'rect' ? 8 : 0,
       waveCount: 2,
       waveFill: true,
-    };
+    });
     commitBadgeConfig((prev) => ({
       ...prev,
       elements: normalizeZOrder([...prev.elements, newElement]),
@@ -329,29 +303,6 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
     },
     [commitBadgeConfig],
   );
-
-  const handleLayerAction = (id: string, action: LayerAction) => {
-    commitBadgeConfig((prev) => ({
-      ...prev,
-      elements: moveElementLayer(prev.elements, id, action),
-    }));
-  };
-
-  const handleAlignToBadge = (
-    id: string,
-    mode: 'left' | 'centerX' | 'right' | 'top' | 'centerY' | 'bottom',
-  ) => {
-    const el = badgeConfig.elements.find((item) => item.id === id);
-    if (!el) return;
-    const updates: Partial<BadgeElement> = {};
-    if (mode === 'left') updates.x = 0;
-    else if (mode === 'centerX') updates.x = Math.round((badgePxWidth - el.width) / 2);
-    else if (mode === 'right') updates.x = Math.round(badgePxWidth - el.width);
-    else if (mode === 'top') updates.y = 0;
-    else if (mode === 'centerY') updates.y = Math.round((badgePxHeight - el.height) / 2);
-    else if (mode === 'bottom') updates.y = Math.round(badgePxHeight - el.height);
-    handleUpdateElement(id, updates);
-  };
 
   // 鍵盤快速鍵：方向鍵微調、Delete 刪除、Ctrl+D 複製、Ctrl+Z/Y Undo/Redo、Esc 取消選取
   useEffect(() => {
@@ -409,137 +360,97 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedId, handleDeleteElement, handleDuplicateElement, handleUpdateElement, handleUndo, handleRedo]);
 
-  const handleBackgroundUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const input = e.target;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      const dataUrl = evt.target?.result;
-      if (typeof dataUrl !== 'string') return;
-      const img = new Image();
-      img.onload = () => {
-        commitBadgeConfig((prev) => ({
-          ...prev,
-          backgroundImage: dataUrl,
-          bgOriginalWidth: img.width / SCALE,
-          bgOriginalHeight: img.height / SCALE,
-        }));
-      };
-      img.onerror = () => setTemplateMsg({ type: 'err', text: '無法讀取圖片，請確認檔案格式正確' });
-      img.src = dataUrl;
-    };
-    reader.onerror = () => setTemplateMsg({ type: 'err', text: '讀取背景圖片失敗' });
-    reader.readAsDataURL(file);
-  };
-
-  const handleImageElementUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const input = e.target;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      const dataUrl = evt.target?.result;
-      if (typeof dataUrl !== 'string') return;
-      const img = new Image();
-      img.onload = () => {
-        const curW = badgeConfigRef.current.width * SCALE;
-        const curH = badgeConfigRef.current.height * SCALE;
-        const maxScale = Math.min(curW / img.width, curH / img.height);
-        const initialScale = Math.min(1, maxScale);
-        const newElement: BadgeElement = {
-          id: createId(),
-          type: 'image',
-          content: file.name,
-          x: 20,
-          y: 20,
-          width: img.width * initialScale,
-          height: img.height * initialScale,
-          fontSize: 24,
-          fontFamily: FONT_OPTIONS[0].value,
-          fontWeight: 'normal',
-          textAlign: 'left',
-          color: '#000000',
-          overflow: 'visible',
-          imageUrl: dataUrl,
-          zIndex: badgeConfigRef.current.elements.length + 1,
-          scale: initialScale,
-          origWidth: img.width,
-          origHeight: img.height,
-        };
-        commitBadgeConfig((prev) => ({
-          ...prev,
-          elements: normalizeZOrder([...prev.elements, newElement]),
-        }));
-        setSelectedId(newElement.id);
-      };
-      img.onerror = () => setTemplateMsg({ type: 'err', text: '無法讀取圖片，請確認檔案格式正確' });
-      img.src = dataUrl;
-    };
-    reader.onerror = () => setTemplateMsg({ type: 'err', text: '讀取圖片失敗' });
-    reader.readAsDataURL(file);
-  };
-
-  const handleExportTemplate = () => {
-    const payload = JSON.stringify(
-      {
-        version: 1,
-        badgeConfig: state.badgeConfig,
-        printConfig: state.printConfig,
-      },
-      null,
-      2,
-    );
-    const blob = new Blob([payload], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `badge-template-${badgeConfig.width}x${badgeConfig.height}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setTemplateMsg({ type: 'ok', text: '已匯出範本 JSON' });
-  };
-
-  const handleImportTemplate = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageElementUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.target;
     const file = input.files?.[0];
     input.value = '';
     if (!file) return;
     try {
-      const text = await file.text();
-      const parsed = parseTemplateJson(JSON.parse(text));
-      historyRef.current.past = [
-        ...historyRef.current.past.slice(-(MAX_HISTORY - 1)),
-        badgeConfigRef.current,
-      ];
-      historyRef.current.future = [];
-      badgeConfigRef.current = parsed.badgeConfig;
-      syncHistoryCounts();
-      updateState((prev) => ({
-        badgeConfig: parsed.badgeConfig,
-        printConfig: parsed.printConfig
-          ? { ...prev.printConfig, ...parsed.printConfig }
-          : prev.printConfig,
+      const { dataUrl, width, height } = await readImageFile(file);
+      const curW = badgeConfigRef.current.width * SCALE;
+      const curH = badgeConfigRef.current.height * SCALE;
+      const initialScale = Math.min(1, curW / width, curH / height);
+      const newElement = createBadgeElement({
+        type: 'image',
+        content: file.name,
+        x: 20,
+        y: 20,
+        width: width * initialScale,
+        height: height * initialScale,
+        imageUrl: dataUrl,
+        zIndex: badgeConfigRef.current.elements.length + 1,
+        scale: initialScale,
+        origWidth: width,
+        origHeight: height,
+      });
+      commitBadgeConfig((prev) => ({
+        ...prev,
+        elements: normalizeZOrder([...prev.elements, newElement]),
       }));
-      setSelectedId(null);
-      setTemplateMsg({ type: 'ok', text: '範本匯入成功' });
+      setSelectedId(newElement.id);
     } catch (err) {
       setTemplateMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : '匯入範本失敗',
+        text: err instanceof Error ? err.message : '讀取圖片失敗',
       });
     }
   };
 
   const selectedElement = badgeConfig.elements.find((el) => el.id === selectedId);
-  const layersDescending = useMemo(
-    () => [...badgeConfig.elements].sort((a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0)),
-    [badgeConfig.elements],
+  const invZoom = 1 / effectiveZoom;
+
+  const guidesLayer = (
+    <>
+      {showGuides && (
+        <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 1 }}>
+          <div
+            className="absolute top-0 bottom-0 left-1/2 border-l border-dashed border-indigo-400/40"
+            style={{ borderLeftWidth: `${Math.max(0.5, invZoom)}px` }}
+          />
+          <div
+            className="absolute left-0 right-0 top-1/2 border-t border-dashed border-indigo-400/40"
+            style={{ borderTopWidth: `${Math.max(0.5, invZoom)}px` }}
+          />
+        </div>
+      )}
+      {badgeConfig.elements.length === 0 && !badgeConfig.backgroundImage && (
+        <div
+          className="absolute inset-0 flex items-center justify-center pointer-events-none px-4 text-center"
+          style={{ zIndex: 1 }}
+        >
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            點擊左側「文字 / 資料 / 圖片」新增元素，或在右側上傳背景圖片
+          </p>
+        </div>
+      )}
+    </>
   );
+
+  const topLayer =
+    snapGuides.x.length > 0 || snapGuides.y.length > 0 ? (
+      <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 10000 }}>
+        {snapGuides.x.map((gx, idx) => (
+          <div
+            key={`gx-${idx}`}
+            className="absolute top-0 bottom-0 border-l border-rose-500"
+            style={{
+              left: `${gx}px`,
+              borderLeftWidth: `${Math.max(0.75, 1.25 * invZoom)}px`,
+            }}
+          />
+        ))}
+        {snapGuides.y.map((gy, idx) => (
+          <div
+            key={`gy-${idx}`}
+            className="absolute left-0 right-0 border-t border-rose-500"
+            style={{
+              top: `${gy}px`,
+              borderTopWidth: `${Math.max(0.75, 1.25 * invZoom)}px`,
+            }}
+          />
+        ))}
+      </div>
+    ) : null;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
@@ -735,6 +646,7 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
           onPointerDown={() => setSelectedId(null)}
         >
           <div
+            className="shadow-[0_12px_36px_-12px_rgba(15,23,42,0.24)] ring-1 ring-slate-900/5 bg-white"
             style={{
               width: `${badgePxWidth * effectiveZoom}px`,
               height: `${badgePxHeight * effectiveZoom}px`,
@@ -743,108 +655,43 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
             }}
           >
             <div
-              className="bg-white relative overflow-hidden shadow-[0_12px_36px_-12px_rgba(15,23,42,0.24)] ring-1 ring-slate-900/5"
               style={{
                 width: `${badgePxWidth}px`,
                 height: `${badgePxHeight}px`,
                 transform: `scale(${effectiveZoom})`,
                 transformOrigin: 'top left',
-                isolation: 'isolate',
-              }}
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                setSelectedId(null);
               }}
             >
-              {/* 卡片背景層（強制鎖定於最底部 z-index: 0） */}
-              {badgeConfig.backgroundImage && (
-                <div
-                  className="absolute inset-0 pointer-events-none"
-                  style={{
-                    zIndex: 0,
-                    opacity: (badgeConfig.bgOpacity ?? 100) / 100,
-                    ...getBackgroundStyles(badgeConfig),
-                  }}
-                />
-              )}
-
-              {/* 編輯用中心對齊參考線（位於背景之上、所有元素之下，不影響輸出） */}
-              {showGuides && (
-                <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 1 }}>
-                  <div
-                    className="absolute top-0 bottom-0 left-1/2 border-l border-dashed border-indigo-400/40"
-                    style={{ borderLeftWidth: `${Math.max(0.5, 1 / effectiveZoom)}px` }}
-                  />
-                  <div
-                    className="absolute left-0 right-0 top-1/2 border-t border-dashed border-indigo-400/40"
-                    style={{ borderTopWidth: `${Math.max(0.5, 1 / effectiveZoom)}px` }}
-                  />
-                </div>
-              )}
-
-              {/* 拖曳磁吸動態輔助線（僅拖曳時顯示） */}
-              {(snapGuides.x.length > 0 || snapGuides.y.length > 0) && (
-                <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 10000 }}>
-                  {snapGuides.x.map((gx, idx) => (
-                    <div
-                      key={`gx-${idx}`}
-                      className="absolute top-0 bottom-0 border-l border-rose-500"
-                      style={{
-                        left: `${gx}px`,
-                        borderLeftWidth: `${Math.max(0.75, 1.25 / effectiveZoom)}px`,
-                      }}
-                    />
-                  ))}
-                  {snapGuides.y.map((gy, idx) => (
-                    <div
-                      key={`gy-${idx}`}
-                      className="absolute left-0 right-0 border-t border-rose-500"
-                      style={{
-                        top: `${gy}px`,
-                        borderTopWidth: `${Math.max(0.75, 1.25 / effectiveZoom)}px`,
-                      }}
-                    />
-                  ))}
-                </div>
-              )}
-
-              {badgeConfig.elements.length === 0 && !badgeConfig.backgroundImage && (
-                <div
-                  className="absolute inset-0 flex items-center justify-center pointer-events-none px-4 text-center"
-                  style={{ zIndex: 2 }}
-                >
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                    點擊左側「文字 / 資料 / 圖片」新增元素，或在右側上傳背景圖片
-                  </p>
-                </div>
-              )}
-
-              {/* 獨立內容圖層 stacking context：任何元素的 zIndex（含置底）都強制高於卡片本身與背景 */}
-              <div
-                className="absolute inset-0"
-                style={{ zIndex: 2, isolation: 'isolate' }}
-              >
-                {badgeConfig.elements.map((el) => {
+              <BadgeSurface
+                badgeConfig={badgeConfig}
+                data={previewData}
+                missingFieldMode="bracket"
+                guidesLayer={guidesLayer}
+                topLayer={topLayer}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setSelectedId(null);
+                }}
+                renderElement={(el, displayText) => {
                   const isSelected = el.id === selectedId;
-                  const displayText =
-                    el.type === 'data'
-                      ? previewData !== null && Object.prototype.hasOwnProperty.call(previewData, el.content)
-                        ? previewData[el.content]
-                        : `[${el.content}]`
-                      : el.content;
-
                   const isBottomWhileMultiple =
                     badgeConfig.elements.length > 1 && el.zIndex < badgeConfig.elements.length;
-                  const invZoom = 1 / effectiveZoom;
                   const placeTagBelow = el.y < 28 * invZoom;
                   const handleOffset = -4 * invZoom;
                   const handleSize = 8 * invZoom;
                   const strokeW = Math.max(1, 2 * invZoom);
                   const whiteHaloW = strokeW + Math.max(0.75, 1.25 * invZoom);
+                  const snapAt = (x: number, y: number) =>
+                    computeSnap(
+                      { x, y, width: el.width, height: el.height },
+                      badgePxWidth,
+                      badgePxHeight,
+                      badgeConfigRef.current.elements.filter((o) => o.id !== el.id),
+                      5 * invZoom,
+                    );
 
                   return (
                     <Rnd
-                      key={el.id}
                       scale={effectiveZoom}
                       size={{ width: el.width, height: el.height }}
                       position={{ x: el.x, y: el.y }}
@@ -859,34 +706,21 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
                           }
                           return;
                         }
-                        const others = badgeConfigRef.current.elements.filter((o) => o.id !== el.id);
-                        const snap = computeSnap(
-                          { x: d.x, y: d.y, width: el.width, height: el.height },
-                          badgePxWidth,
-                          badgePxHeight,
-                          others,
-                          5 * invZoom,
+                        const snap = snapAt(d.x, d.y);
+                        setSnapGuides((prev) =>
+                          prev.x.length === snap.guidesX.length &&
+                          prev.y.length === snap.guidesY.length &&
+                          prev.x.every((v, i) => v === snap.guidesX[i]) &&
+                          prev.y.every((v, i) => v === snap.guidesY[i])
+                            ? prev
+                            : { x: snap.guidesX, y: snap.guidesY },
                         );
-                        setSnapGuides({ x: snap.guidesX, y: snap.guidesY });
                       }}
                       onResizeStart={() => setSelectedId(el.id)}
                       onDragStop={(_e, d) => {
-                        let finalX = Math.round(d.x);
-                        let finalY = Math.round(d.y);
-                        if (showGuides) {
-                          const others = badgeConfigRef.current.elements.filter((o) => o.id !== el.id);
-                          const snap = computeSnap(
-                            { x: d.x, y: d.y, width: el.width, height: el.height },
-                            badgePxWidth,
-                            badgePxHeight,
-                            others,
-                            5 * invZoom,
-                          );
-                          finalX = Math.round(snap.x);
-                          finalY = Math.round(snap.y);
-                        }
+                        const pos = showGuides ? snapAt(d.x, d.y) : d;
                         setSnapGuides({ x: [], y: [] });
-                        handleUpdateElement(el.id, { x: finalX, y: finalY });
+                        handleUpdateElement(el.id, { x: Math.round(pos.x), y: Math.round(pos.y) });
                       }}
                       onResizeStop={(_e, _direction, ref, _delta, position) => {
                         handleUpdateElement(el.id, {
@@ -964,1067 +798,29 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
                       </div>
                     </Rnd>
                   );
-                })}
-              </div>
+                }}
+              />
             </div>
           </div>
         </div>
       </div>
 
-      {/* Right/Bottom Properties Panel */}
-      <div className="w-full lg:w-80 h-[44dvh] lg:h-full bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col z-20 shrink-0 min-h-0">
-        <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
-            <Settings size={16} className="text-slate-500" />
-            <h3 className="font-semibold text-slate-800 text-sm">屬性設定</h3>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (window.confirm('確定要清空目前的設計版型嗎？（名單資料會保留）')) {
-                commitBadgeConfig(() => INITIAL_BADGE_CONFIG);
-                setSelectedId(null);
-              }
-            }}
-            className="text-xs text-slate-500 hover:text-red-600 flex items-center gap-1 cursor-pointer"
-            title="清空設計"
-          >
-            <RotateCcw size={13} />
-            <span>重置</span>
-          </button>
-        </div>
-
-        {templateMsg && (
-          <div
-            role={templateMsg.type === 'err' ? 'alert' : 'status'}
-            className={`px-4 py-2 text-xs flex items-center justify-between border-b shrink-0 ${
-              templateMsg.type === 'err'
-                ? 'bg-red-50 text-red-700 border-red-200'
-                : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-            }`}
-          >
-            <span>{templateMsg.text}</span>
-            <button
-              type="button"
-              onClick={() => setTemplateMsg(null)}
-              className="ml-2 font-medium opacity-75 hover:opacity-100 cursor-pointer"
-            >
-              關閉
-            </button>
-          </div>
-        )}
-
-        <div className="flex-1 min-h-0 overflow-y-auto thin-scroll p-4 space-y-4">
-          {!selectedElement ? (
-            <div className="space-y-4">
-              {/* 高頻優先：名牌尺寸 */}
-              <div className="space-y-2.5">
-                <h4 className="font-semibold text-slate-700 text-xs tracking-wide">
-                  名牌尺寸 (mm)
-                </h4>
-                <select
-                  id="badge-preset"
-                  aria-label="常見尺寸快捷"
-                  value={
-                    BADGE_PRESETS.find(
-                      (p) => p.width === badgeConfig.width && p.height === badgeConfig.height,
-                    )?.label ?? ''
-                  }
-                  onChange={(e) => {
-                    const preset = BADGE_PRESETS.find((p) => p.label === e.target.value);
-                    if (preset) {
-                      commitBadgeConfig((prev) => ({
-                        ...prev,
-                        width: preset.width,
-                        height: preset.height,
-                      }));
-                    }
-                  }}
-                  className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                >
-                  <option value="">自訂尺寸</option>
-                  {BADGE_PRESETS.map((p) => (
-                    <option key={p.label} value={p.label}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label htmlFor="badge-width" className="block text-[11px] text-slate-500 mb-1">寬度</label>
-                    <NumberInput
-                      id="badge-width"
-                      value={badgeConfig.width}
-                      min={5}
-                      max={500}
-                      step={0.1}
-                      onChange={(val) => commitBadgeConfig((prev) => ({ ...prev, width: val }))}
-                      className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="badge-height" className="block text-[11px] text-slate-500 mb-1">高度</label>
-                    <NumberInput
-                      id="badge-height"
-                      value={badgeConfig.height}
-                      min={5}
-                      max={500}
-                      step={0.1}
-                      onChange={(val) => commitBadgeConfig((prev) => ({ ...prev, height: val }))}
-                      className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* 背景圖片 */}
-              <div className="pt-2 border-t border-gray-100 space-y-3">
-                <label className="block font-semibold text-gray-700 text-sm">背景圖片</label>
-                {badgeConfig.backgroundImage ? (
-                  <div className="space-y-3">
-                    <div className="space-y-1.5">
-                      <img
-                        src={badgeConfig.backgroundImage}
-                        alt="背景預覽"
-                        className="w-full h-24 object-cover rounded border border-gray-200"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          commitBadgeConfig((prev) => ({ ...prev, backgroundImage: null }))
-                        }
-                        className="text-xs text-red-600 hover:text-red-800 cursor-pointer"
-                      >
-                        移除背景
-                      </button>
-                    </div>
-
-                    <div className="space-y-3 pt-2 border-t border-gray-100">
-                      <div>
-                        <label htmlFor="bg-mode" className="block text-xs text-gray-500 mb-1">
-                          顯示方式
-                        </label>
-                        <select
-                          id="bg-mode"
-                          value={badgeConfig.backgroundMode}
-                          onChange={(e) =>
-                            commitBadgeConfig((prev) => ({
-                              ...prev,
-                              backgroundMode: e.target.value as BadgeConfig['backgroundMode'],
-                            }))
-                          }
-                          className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
-                        >
-                          <option value="stretch">符合長寬</option>
-                          <option value="repeat">重複圖片</option>
-                          <option value="custom">自訂大小</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label htmlFor="bg-opacity" className="block text-xs text-gray-500 mb-1">
-                          不透明度 (%)
-                        </label>
-                        <div className="flex items-center gap-2">
-                          <input
-                            id="bg-opacity"
-                            type="range"
-                            min="0"
-                            max="100"
-                            step="1"
-                            value={badgeConfig.bgOpacity ?? 100}
-                            onChange={(e) =>
-                              commitBadgeConfig((prev) => ({
-                                ...prev,
-                                bgOpacity: parseInt(e.target.value, 10),
-                              }))
-                            }
-                            className="w-full accent-indigo-600"
-                          />
-                          <span className="text-xs text-gray-600 font-semibold min-w-[4ch] text-right tabular-nums">
-                            {badgeConfig.bgOpacity ?? 100}%
-                          </span>
-                        </div>
-                      </div>
-
-                      {badgeConfig.backgroundMode === 'repeat' && (
-                        <div className="space-y-3 bg-gray-50 p-3 rounded-lg border border-gray-200">
-                          <div>
-                            <label htmlFor="bg-scale-r" className="block text-xs text-gray-500 mb-1">
-                              縮放比例 (%)
-                            </label>
-                            <NumberInput
-                              id="bg-scale-r"
-                              min={1}
-                              max={1000}
-                              value={badgeConfig.backgroundScale ?? 100}
-                              onChange={(val) =>
-                                commitBadgeConfig((prev) => ({ ...prev, backgroundScale: val }))
-                              }
-                              className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="bg-pos" className="block text-xs text-gray-500 mb-1">
-                              定位點
-                            </label>
-                            <select
-                              id="bg-pos"
-                              value={badgeConfig.backgroundPosition}
-                              onChange={(e) =>
-                                commitBadgeConfig((prev) => ({
-                                  ...prev,
-                                  backgroundPosition: e.target.value,
-                                }))
-                              }
-                              className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
-                            >
-                              <option value="left top">左上</option>
-                              <option value="center top">上方</option>
-                              <option value="right top">右上</option>
-                              <option value="left center">左側</option>
-                              <option value="center center">正中</option>
-                              <option value="right center">右側</option>
-                              <option value="left bottom">左下</option>
-                              <option value="center bottom">下方</option>
-                              <option value="right bottom">右下</option>
-                            </select>
-                          </div>
-                        </div>
-                      )}
-
-                      {badgeConfig.backgroundMode === 'custom' && (() => {
-                        const origWMm = badgeConfig.bgOriginalWidth ?? badgeConfig.width;
-                        const origHMm = badgeConfig.bgOriginalHeight ?? badgeConfig.height;
-                        const scale = badgeConfig.backgroundScale ?? 100;
-                        const minX = -Math.round(origWMm * (scale / 100));
-                        const minY = -Math.round(origHMm * (scale / 100));
-                        return (
-                          <div className="space-y-3 bg-gray-50 p-3 rounded-lg border border-gray-200">
-                            <div>
-                              <label htmlFor="bg-scale-c" className="block text-xs text-gray-500 mb-1">
-                                縮放比例 (%)
-                              </label>
-                              <NumberInput
-                                id="bg-scale-c"
-                                min={1}
-                                max={1000}
-                                value={badgeConfig.backgroundScale ?? 100}
-                                onChange={(val) =>
-                                  commitBadgeConfig((prev) => ({ ...prev, backgroundScale: val }))
-                                }
-                                className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-                              />
-                            </div>
-                            <div className="grid grid-cols-2 gap-3">
-                              <div>
-                                <label htmlFor="bg-x" className="block text-xs text-gray-500 mb-1">
-                                  X 座標 (mm)
-                                </label>
-                                <NumberInput
-                                  id="bg-x"
-                                  value={badgeConfig.backgroundX ?? 0}
-                                  min={minX}
-                                  max={badgeConfig.width}
-                                  step={0.5}
-                                  onChange={(val) =>
-                                    commitBadgeConfig((prev) => ({ ...prev, backgroundX: val }))
-                                  }
-                                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-                                />
-                              </div>
-                              <div>
-                                <label htmlFor="bg-y" className="block text-xs text-gray-500 mb-1">
-                                  Y 座標 (mm)
-                                </label>
-                                <NumberInput
-                                  id="bg-y"
-                                  value={badgeConfig.backgroundY ?? 0}
-                                  min={minY}
-                                  max={badgeConfig.height}
-                                  step={0.5}
-                                  onChange={(val) =>
-                                    commitBadgeConfig((prev) => ({ ...prev, backgroundY: val }))
-                                  }
-                                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  </div>
-                ) : (
-                  <label className="flex items-center justify-center w-full h-20 border-2 border-dashed border-gray-300 rounded-lg cursor-pointer hover:bg-gray-50 hover:border-indigo-400">
-                    <span className="text-sm text-gray-500">點擊上傳背景圖片</span>
-                    <input type="file" accept="image/*" className="hidden" onChange={handleBackgroundUpload} />
-                  </label>
-                )}
-              </div>
-
-              {/* 圖層列表（方便選取被遮住的元素） */}
-              {layersDescending.length > 0 && (
-                <div className="pt-2 border-t border-gray-100 space-y-2">
-                  <h4 className="font-semibold text-gray-700 text-sm flex items-center gap-1.5">
-                    <Layers size={15} />
-                    <span>圖層 ({layersDescending.length})</span>
-                  </h4>
-                  <ul className="space-y-1 max-h-40 overflow-y-auto">
-                    {layersDescending.map((el) => (
-                      <li key={el.id}>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedId(el.id)}
-                          className="w-full text-left px-2.5 py-1.5 rounded-lg border border-gray-200 hover:border-indigo-300 hover:bg-indigo-50/50 text-xs flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <span className="truncate text-gray-700">
-                            {el.type === 'text'
-                              ? 'T'
-                              : el.type === 'data'
-                                ? 'DB'
-                                : el.type === 'shape'
-                                  ? '形狀'
-                                  : 'IMG'}{' '}
-                            · {el.content}
-                          </span>
-                          <span className="text-[10px] text-gray-400 tabular-nums shrink-0">
-                            #{el.zIndex}
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* 版型範本存取（自動暫存於本機） */}
-              <div className="pt-3 border-t border-slate-100 space-y-2">
-                <h4 className="font-semibold text-slate-700 text-xs tracking-wide">
-                  版型範本（本機自動暫存）
-                </h4>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={handleExportTemplate}
-                    className="flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
-                  >
-                    <Download size={13} />
-                    <span>匯出 JSON</span>
-                  </button>
-                  <label className="flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-50 text-slate-700 cursor-pointer">
-                    <Upload size={13} />
-                    <span>匯入 JSON</span>
-                    <input
-                      type="file"
-                      accept=".json,application/json"
-                      className="hidden"
-                      onChange={handleImportTemplate}
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <p className="text-[11px] text-slate-400 leading-relaxed pt-2 border-t border-slate-100">
-                快速鍵：方向鍵微調 1px（Shift 10px）、Delete 刪除、Ctrl+D 複製、Ctrl+Z 復原。
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-gray-100 pb-2">
-                <h4 className="font-semibold text-gray-700 text-sm">
-                  {selectedElement.type === 'image'
-                    ? '圖片物件'
-                    : selectedElement.type === 'shape'
-                      ? `形狀・${SHAPE_LABELS[selectedElement.shapeKind ?? 'rect']}`
-                      : selectedElement.type === 'text'
-                        ? '文字方塊'
-                        : '資料方塊'}
-                </h4>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => handleDuplicateElement(selectedElement.id)}
-                    className="p-1.5 text-gray-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md cursor-pointer"
-                    title="複製元素 (Ctrl+D)"
-                    aria-label="複製元素"
-                  >
-                    <Copy size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteElement(selectedElement.id)}
-                    className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
-                    title="刪除元素 (Delete)"
-                    aria-label="刪除元素"
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              </div>
-
-              {(selectedElement.type === 'text' || selectedElement.type === 'data') && (
-                <>
-                  <div>
-                    <label htmlFor="el-content" className="block text-xs text-gray-500 mb-1">
-                      內容
-                    </label>
-                    {selectedElement.type === 'text' ? (
-                      <textarea
-                        id="el-content"
-                        rows={selectedElement.overflow === 'wrap' ? 3 : 1}
-                        value={selectedElement.content}
-                        onChange={(e) =>
-                          handleUpdateElement(selectedElement.id, { content: e.target.value })
-                        }
-                        className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none resize-y"
-                      />
-                    ) : (
-                      <select
-                        id="el-content"
-                        value={selectedElement.content}
-                        onChange={(e) =>
-                          handleUpdateElement(selectedElement.id, { content: e.target.value })
-                        }
-                        className="w-full border border-gray-300 rounded-lg px-2.5 py-2 text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
-                      >
-                        {!columns.includes(selectedElement.content) && (
-                          <option value={selectedElement.content}>
-                            {selectedElement.content}（未對應欄位）
-                          </option>
-                        )}
-                        {columns.map((col) => (
-                          <option key={col} value={col}>
-                            {col}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="el-font" className="block text-xs text-slate-500">
-                        字型
-                      </label>
-                      <label className="text-[11px] font-medium text-indigo-600 hover:text-indigo-800 cursor-pointer">
-                        上傳本機字型
-                        <input
-                          type="file"
-                          accept=".ttf,.otf,.woff,.woff2,.ttc"
-                          className="hidden"
-                          onChange={async (e) => {
-                            const input = e.target;
-                            const file = input.files?.[0];
-                            input.value = '';
-                            if (!file) return;
-                            try {
-                              const added = await loadLocalFontFile(file);
-                              onAddCustomFont(added);
-                              handleUpdateElement(selectedElement.id, { fontFamily: added.value });
-                              setTemplateMsg({ type: 'ok', text: `已載入字型：${added.label}（僅本次使用）` });
-                            } catch (err) {
-                              setTemplateMsg({
-                                type: 'err',
-                                text: `載入字型失敗：${err instanceof Error ? err.message : '格式不支援'}`,
-                              });
-                            }
-                          }}
-                        />
-                      </label>
-                    </div>
-                    <select
-                      id="el-font"
-                      value={selectedElement.fontFamily}
-                      onChange={(e) => {
-                        const nextFont = e.target.value;
-                        void ensureFontLoaded(nextFont);
-                        handleUpdateElement(selectedElement.id, { fontFamily: nextFont });
-                      }}
-                      className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 bg-white"
-                    >
-                      {!allFontOptions.some((f) => f.value === selectedElement.fontFamily) && (
-                        <option value={selectedElement.fontFamily}>自訂字型（需重新上傳）</option>
-                      )}
-                      {allFontOptions.map((f) => (
-                        <option key={f.value} value={f.value}>
-                          {f.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label htmlFor="el-fontsize" className="block text-xs text-slate-500 mb-1">
-                        字體大小 (px)
-                      </label>
-                      <NumberInput
-                        id="el-fontsize"
-                        min={6}
-                        max={300}
-                        value={selectedElement.fontSize}
-                        onChange={(val) =>
-                          handleUpdateElement(selectedElement.id, { fontSize: val })
-                        }
-                        className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="el-weight" className="block text-xs text-slate-500 mb-1">
-                        字重
-                      </label>
-                      <select
-                        id="el-weight"
-                        value={selectedElement.fontWeight}
-                        onChange={(e) =>
-                          handleUpdateElement(selectedElement.id, { fontWeight: e.target.value })
-                        }
-                        className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 bg-white"
-                      >
-                        <option value="normal">一般</option>
-                        <option value="bold">粗體</option>
-                        <option value="lighter">細體</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {(() => {
-                      const isJustify = selectedElement.textAlign === 'justify';
-                      return (
-                        <div>
-                          <label
-                            htmlFor="el-letter-spacing"
-                            className={`block text-xs mb-1 ${
-                              isJustify ? 'text-slate-400' : 'text-slate-500'
-                            }`}
-                          >
-                            字距 (px)
-                          </label>
-                          <NumberInput
-                            id="el-letter-spacing"
-                            min={-10}
-                            max={40}
-                            step={0.5}
-                            disabled={isJustify}
-                            title={isJustify ? '左右對齊時自動分配字距，無法手動調整' : undefined}
-                            value={selectedElement.letterSpacing ?? 0}
-                            onChange={(val) =>
-                              handleUpdateElement(selectedElement.id, { letterSpacing: val })
-                            }
-                            className={`w-full h-9 border rounded-lg px-2.5 text-sm tabular-nums focus:outline-none ${
-                              isJustify
-                                ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
-                                : 'border-slate-300 bg-white focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500'
-                            }`}
-                          />
-                        </div>
-                      );
-                    })()}
-                    <div>
-                      <label htmlFor="el-line-height" className="block text-xs text-slate-500 mb-1">
-                        行距 (倍數)
-                      </label>
-                      <NumberInput
-                        id="el-line-height"
-                        min={0.6}
-                        max={4}
-                        step={0.1}
-                        value={
-                          selectedElement.lineHeight ??
-                          (selectedElement.overflow === 'wrap' ? 1.3 : 1.2)
-                        }
-                        onChange={(val) =>
-                          handleUpdateElement(selectedElement.id, { lineHeight: val })
-                        }
-                        className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <span className="block text-xs text-slate-500 mb-1">文字顏色</span>
-                      <ColorPicker
-                        label="文字顏色"
-                        color={selectedElement.color}
-                        onChange={(color) => handleUpdateElement(selectedElement.id, { color })}
-                      />
-                    </div>
-                    <div>
-                      <span className="block text-xs text-slate-500 mb-1">背景底色</span>
-                      <ColorPicker
-                        label="背景底色"
-                        color={selectedElement.backgroundColor || 'transparent'}
-                        onChange={(color) =>
-                          handleUpdateElement(selectedElement.id, { backgroundColor: color })
-                        }
-                        allowTransparent
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <span className="block text-xs text-slate-500 mb-1">文字光暈</span>
-                    <ColorPicker
-                      label="文字光暈"
-                      color={selectedElement.textGlowColor || 'transparent'}
-                      onChange={(color) =>
-                        handleUpdateElement(selectedElement.id, { textGlowColor: color })
-                      }
-                      allowTransparent
-                    />
-                  </div>
-
-                  <div>
-                    <span className="block text-xs text-gray-500 mb-1.5">文字對齊</span>
-                    <div className="flex bg-gray-100 p-1 rounded-lg">
-                      {(
-                        [
-                          { val: 'left', icon: AlignLeft, title: '靠左對齊' },
-                          { val: 'center', icon: AlignCenter, title: '置中對齊' },
-                          { val: 'right', icon: AlignRight, title: '靠右對齊' },
-                          { val: 'justify', icon: AlignJustify, title: '分散對齊' },
-                        ] as const
-                      ).map(({ val, icon: Icon, title }) => (
-                        <button
-                          key={val}
-                          type="button"
-                          onClick={() =>
-                            handleUpdateElement(selectedElement.id, { textAlign: val })
-                          }
-                          className={`flex-1 flex justify-center py-1.5 rounded-md transition-all cursor-pointer ${
-                            selectedElement.textAlign === val
-                              ? 'bg-white shadow-sm text-indigo-600'
-                              : 'text-gray-500 hover:text-gray-700'
-                          }`}
-                          title={title}
-                          aria-label={title}
-                        >
-                          <Icon size={16} />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="el-overflow" className="block text-xs text-gray-500 mb-1">
-                      文字超出範圍時
-                    </label>
-                    <select
-                      id="el-overflow"
-                      value={selectedElement.overflow}
-                      onChange={(e) =>
-                        handleUpdateElement(selectedElement.id, {
-                          overflow: e.target.value as TextOverflowMode,
-                        })
-                      }
-                      className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
-                    >
-                      <option value="visible">超出範圍（不換行）</option>
-                      <option value="shrink">自動縮小以符合寬度</option>
-                      <option value="wrap">自動換行</option>
-                      <option value="hidden">超出範圍裁切</option>
-                    </select>
-                  </div>
-                </>
-              )}
-
-              {selectedElement.type === 'image' && (() => {
-                const origW =
-                  selectedElement.origWidth ??
-                  selectedElement.width / (selectedElement.scale ?? 1);
-                const origH =
-                  selectedElement.origHeight ??
-                  selectedElement.height / (selectedElement.scale ?? 1);
-                const maxScale = Math.max(0.05, Math.min(badgePxWidth / origW, badgePxHeight / origH));
-                const currentScale = selectedElement.scale ?? 1;
-                return (
-                  <div>
-                    <label htmlFor="img-scale" className="block text-xs text-gray-500 mb-1">
-                      圖片縮放比例
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        id="img-scale"
-                        type="range"
-                        min="0.01"
-                        max={maxScale}
-                        step="0.01"
-                        value={Math.min(currentScale, maxScale)}
-                        onChange={(e) => {
-                          const newScale = parseFloat(e.target.value);
-                          handleUpdateElement(selectedElement.id, {
-                            scale: newScale,
-                            width: origW * newScale,
-                            height: origH * newScale,
-                          });
-                        }}
-                        className="w-full accent-indigo-600"
-                      />
-                      <span className="text-xs text-gray-600 min-w-[4ch] tabular-nums text-right">
-                        {Math.round(currentScale * 100)}%
-                      </span>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {selectedElement.type === 'shape' && (() => {
-                const kind = selectedElement.shapeKind ?? 'rect';
-                const isLine = kind === 'line';
-                const isWave = kind === 'wave';
-                const waveFill = selectedElement.waveFill ?? true;
-                const showFill = !isLine && (!isWave || waveFill);
-
-                return (
-                  <div className="space-y-3">
-                    <div>
-                      <label htmlFor="shape-kind" className="block text-xs text-slate-500 mb-1">
-                        形狀類型
-                      </label>
-                      <select
-                        id="shape-kind"
-                        value={kind}
-                        onChange={(e) => {
-                          const nextKind = e.target.value as ShapeKind;
-                          handleUpdateElement(selectedElement.id, {
-                            shapeKind: nextKind,
-                            content: SHAPE_LABELS[nextKind],
-                            ...(nextKind === 'line'
-                              ? {
-                                  strokeColor:
-                                    selectedElement.strokeColor && selectedElement.strokeColor !== 'transparent'
-                                      ? selectedElement.strokeColor
-                                      : selectedElement.fillColor && selectedElement.fillColor !== 'transparent'
-                                        ? selectedElement.fillColor
-                                        : '#4f46e5',
-                                  strokeWidth: Math.max(1, selectedElement.strokeWidth ?? 4),
-                                }
-                              : {}),
-                          });
-                        }}
-                        className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                      >
-                        {(Object.keys(SHAPE_LABELS) as ShapeKind[]).map((k) => (
-                          <option key={k} value={k}>
-                            {SHAPE_LABELS[k]}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      {showFill && (
-                        <div>
-                          <span className="block text-xs text-slate-500 mb-1">填滿顏色</span>
-                          <ColorPicker
-                            label="填滿顏色"
-                            color={selectedElement.fillColor || '#4f46e5'}
-                            onChange={(color) =>
-                              handleUpdateElement(selectedElement.id, { fillColor: color })
-                            }
-                            allowTransparent
-                          />
-                        </div>
-                      )}
-                      <div>
-                        <span className="block text-xs text-slate-500 mb-1">
-                          {isLine || (isWave && !waveFill) ? '線條顏色' : '邊框顏色'}
-                        </span>
-                        <ColorPicker
-                          label={isLine || (isWave && !waveFill) ? '線條顏色' : '邊框顏色'}
-                          color={selectedElement.strokeColor || 'transparent'}
-                          onChange={(color) =>
-                            handleUpdateElement(selectedElement.id, { strokeColor: color })
-                          }
-                          allowTransparent
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label htmlFor="shape-sw" className="block text-xs text-slate-500 mb-1">
-                          {isLine || (isWave && !waveFill) ? '線條粗細 (px)' : '邊框粗細 (px)'}
-                        </label>
-                        <NumberInput
-                          id="shape-sw"
-                          min={isLine || (isWave && !waveFill) ? 1 : 0}
-                          max={40}
-                          step={0.5}
-                          value={selectedElement.strokeWidth ?? (isLine || isWave ? 4 : 0)}
-                          onChange={(val) =>
-                            handleUpdateElement(selectedElement.id, { strokeWidth: val })
-                          }
-                          className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="shape-style" className="block text-xs text-slate-500 mb-1">
-                          線條樣式
-                        </label>
-                        <select
-                          id="shape-style"
-                          value={selectedElement.strokeStyle ?? 'solid'}
-                          onChange={(e) =>
-                            handleUpdateElement(selectedElement.id, {
-                              strokeStyle: e.target.value as StrokeStyle,
-                            })
-                          }
-                          className="w-full h-9 border border-slate-300 rounded-lg px-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                        >
-                          <option value="solid">實線</option>
-                          <option value="dashed">虛線</option>
-                          <option value="dotted">點線</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    {kind === 'rect' && (
-                      <div>
-                        <label htmlFor="shape-radius" className="block text-xs text-slate-500 mb-1">
-                          圓角半徑 (px)
-                        </label>
-                        <NumberInput
-                          id="shape-radius"
-                          min={0}
-                          max={200}
-                          value={selectedElement.borderRadius ?? 0}
-                          onChange={(val) =>
-                            handleUpdateElement(selectedElement.id, { borderRadius: val })
-                          }
-                          className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                        />
-                      </div>
-                    )}
-
-                    {isWave && (
-                      <div className="space-y-2.5 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                        <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={waveFill}
-                            onChange={(e) =>
-                              handleUpdateElement(selectedElement.id, { waveFill: e.target.checked })
-                            }
-                            className="w-4 h-4 accent-indigo-600 rounded"
-                          />
-                          <span>填滿波浪底部色塊</span>
-                        </label>
-                        <div>
-                          <label htmlFor="shape-wave-count" className="block text-xs text-slate-500 mb-1">
-                            波峰數量
-                          </label>
-                          <NumberInput
-                            id="shape-wave-count"
-                            min={1}
-                            max={20}
-                            value={selectedElement.waveCount ?? 2}
-                            onChange={(val) =>
-                              handleUpdateElement(selectedElement.id, { waveCount: Math.round(val) })
-                            }
-                            className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs bg-white tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-
-              {/* 通用對齊到名牌 */}
-              <div className="pt-3 border-t border-slate-100">
-                <span className="block text-xs font-semibold text-slate-700 mb-2">對齊至名牌</span>
-                <div className="grid grid-cols-6 gap-1">
-                  {(
-                    [
-                      { mode: 'left', icon: AlignStartVertical, title: '靠名牌左邊' },
-                      { mode: 'centerX', icon: AlignHorizontalJustifyCenter, title: '水平置中' },
-                      { mode: 'right', icon: AlignEndVertical, title: '靠名牌右邊' },
-                      { mode: 'top', icon: AlignStartHorizontal, title: '靠名牌上方' },
-                      { mode: 'centerY', icon: AlignVerticalJustifyCenter, title: '垂直置中' },
-                      { mode: 'bottom', icon: AlignEndHorizontal, title: '靠名牌下方' },
-                    ] as const
-                  ).map(({ mode, icon: Icon, title }) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => handleAlignToBadge(selectedElement.id, mode)}
-                      title={title}
-                      aria-label={title}
-                      className="flex justify-center py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 text-slate-600 cursor-pointer"
-                    >
-                      <Icon size={15} />
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 通用圖層順序 */}
-              <div className="pt-3 border-t border-slate-100">
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-xs font-semibold text-slate-700">
-                    圖層順序（目前 #{selectedElement.zIndex}）
-                  </span>
-                  {badgeConfig.elements.length > 1 &&
-                    selectedElement.zIndex < badgeConfig.elements.length && (
-                      <span className="text-[11px] text-indigo-600 font-medium">
-                        選取時暫置頂
-                      </span>
-                    )}
-                </div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {(
-                    [
-                      { action: 'back', icon: ArrowDownToLine, label: '置底' },
-                      { action: 'backward', icon: ArrowDown, label: '下移' },
-                      { action: 'forward', icon: ArrowUp, label: '上移' },
-                      { action: 'front', icon: ArrowUpToLine, label: '置頂' },
-                    ] as const
-                  ).map(({ action, icon: Icon, label }) => (
-                    <button
-                      key={action}
-                      type="button"
-                      onClick={() => handleLayerAction(selectedElement.id, action)}
-                      className="flex flex-col items-center gap-0.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 text-slate-600 text-[10px] cursor-pointer"
-                    >
-                      <Icon size={13} />
-                      <span>{label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 位置、尺寸與旋轉微調 */}
-              <div className="pt-3 border-t border-slate-100 space-y-3">
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <h4 className="text-xs font-semibold text-slate-700">位置與尺寸 (px)</h4>
-                    <span className="text-[10px] text-slate-400">可超出邊界裁切</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label htmlFor="el-x" className="block text-[11px] text-slate-500 mb-1">X 座標</label>
-                      <NumberInput
-                        id="el-x"
-                        min={-Math.round(badgePxWidth * 2)}
-                        max={Math.round(badgePxWidth * 2)}
-                        value={Math.round(selectedElement.x)}
-                        onChange={(val) => handleUpdateElement(selectedElement.id, { x: val })}
-                        className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="el-y" className="block text-[11px] text-slate-500 mb-1">Y 座標</label>
-                      <NumberInput
-                        id="el-y"
-                        min={-Math.round(badgePxHeight * 2)}
-                        max={Math.round(badgePxHeight * 2)}
-                        value={Math.round(selectedElement.y)}
-                        onChange={(val) => handleUpdateElement(selectedElement.id, { y: val })}
-                        className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                      />
-                    </div>
-                    {selectedElement.type !== 'image' && (
-                      <>
-                        <div>
-                          <label htmlFor="el-w" className="block text-[11px] text-slate-500 mb-1">寬度</label>
-                          <NumberInput
-                            id="el-w"
-                            min={4}
-                            max={Math.round(badgePxWidth * 3)}
-                            value={Math.round(selectedElement.width)}
-                            onChange={(val) => handleUpdateElement(selectedElement.id, { width: val })}
-                            className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor="el-h" className="block text-[11px] text-slate-500 mb-1">高度</label>
-                          <NumberInput
-                            id="el-h"
-                            min={4}
-                            max={Math.round(badgePxHeight * 3)}
-                            value={Math.round(selectedElement.height)}
-                            onChange={(val) => handleUpdateElement(selectedElement.id, { height: val })}
-                            className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                          />
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-2 pt-2 border-t border-slate-100">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="el-rot" className="text-xs font-semibold text-slate-700">
-                      旋轉角度 (°)
-                    </label>
-                    <NumberInput
-                      id="el-rot"
-                      min={-180}
-                      max={180}
-                      step={1}
-                      value={selectedElement.rotation ?? 0}
-                      onChange={(val) => handleUpdateElement(selectedElement.id, { rotation: val })}
-                      className="w-16 h-7 border border-slate-300 rounded-md px-1.5 text-xs text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                    />
-                  </div>
-                  <input
-                    type="range"
-                    min="-180"
-                    max="180"
-                    step="1"
-                    aria-label="旋轉角度滑桿"
-                    value={selectedElement.rotation ?? 0}
-                    onChange={(e) =>
-                      handleUpdateElement(selectedElement.id, { rotation: Number(e.target.value) })
-                    }
-                    className="w-full accent-indigo-600"
-                  />
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {[-90, 0, 90, 180].map((deg) => (
-                      <button
-                        key={deg}
-                        type="button"
-                        onClick={() => handleUpdateElement(selectedElement.id, { rotation: deg })}
-                        className={`py-1 rounded-md border text-[11px] tabular-nums cursor-pointer transition-colors ${
-                          (selectedElement.rotation ?? 0) === deg
-                            ? 'bg-indigo-50 border-indigo-300 text-indigo-700 font-medium'
-                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                        }`}
-                      >
-                        {deg}°
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="p-3 border-t border-slate-200 bg-slate-50/80 flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => updateState({ step: 1 })}
-            title="返回匯入資料（保留目前設計）"
-            className="px-3 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-medium transition-colors flex items-center justify-center gap-1.5 text-sm shrink-0 cursor-pointer"
-          >
-            <ArrowLeft size={15} />
-            <span>上一步</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => updateState({ step: 3 })}
-            className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 px-3 rounded-xl shadow-xs transition-colors flex items-center justify-center gap-1.5 text-sm cursor-pointer"
-          >
-            <span>下一步：預覽輸出</span>
-            <ArrowRight size={16} />
-          </button>
-        </div>
-      </div>
+      <Step2Inspector
+        badgeConfig={badgeConfig}
+        printConfig={printConfig}
+        columns={columns}
+        selectedElement={selectedElement}
+        allFontOptions={allFontOptions}
+        templateMsg={templateMsg}
+        onSetTemplateMsg={setTemplateMsg}
+        onSelectElement={setSelectedId}
+        onCommitBadgeConfig={commitBadgeConfig}
+        onUpdateElement={handleUpdateElement}
+        onDeleteElement={handleDeleteElement}
+        onDuplicateElement={handleDuplicateElement}
+        onAddCustomFont={onAddCustomFont}
+        onStepChange={(step) => updateState({ step })}
+      />
     </div>
   );
 }

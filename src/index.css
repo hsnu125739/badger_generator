@@ -47,11 +47,14 @@
 @media print {
   html,
   body,
-  #root {
+  #root,
+  .print-shell,
+  .print-shell > main {
     margin: 0 !important;
     padding: 0 !important;
     height: auto !important;
     overflow: visible !important;
+    display: block !important;
     background: #ffffff !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;

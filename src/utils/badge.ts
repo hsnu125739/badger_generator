@@ -463,14 +463,41 @@ export function sanitizePdfFilename(name: string): string {
   return `${cleaned || 'badges'}.pdf`;
 }
 
+export function createBadgeElement(
+  overrides: Pick<BadgeElement, 'type' | 'content' | 'x' | 'y' | 'width' | 'height'> &
+    Partial<BadgeElement>,
+): BadgeElement {
+  return {
+    id: createId(),
+    fontSize: 24,
+    fontFamily: FONT_OPTIONS[0].value,
+    fontWeight: 'normal',
+    textAlign: 'left',
+    color: '#000000',
+    backgroundColor: 'transparent',
+    overflow: 'visible',
+    rotation: 0,
+    zIndex: 1,
+    ...overrides,
+  };
+}
+
+function sortByZOrder(elements: BadgeElement[]): BadgeElement[] {
+  return elements
+    .map((el, index) => ({ el, index }))
+    .sort((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.index - b.index)
+    .map((item) => item.el);
+}
+
+function assignZOrder(elements: BadgeElement[], ordered: BadgeElement[]): BadgeElement[] {
+  const rankMap = new Map<string, number>();
+  ordered.forEach((el, idx) => rankMap.set(el.id, idx + 1));
+  return elements.map((el) => ({ ...el, zIndex: rankMap.get(el.id) ?? 1 }));
+}
+
 /** 將元素 zIndex 正規化為 1..N（維持原有相對順序） */
 export function normalizeZOrder(elements: BadgeElement[]): BadgeElement[] {
-  const sorted = elements
-    .map((el, index) => ({ el, index }))
-    .sort((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.index - b.index);
-  const rankMap = new Map<string, number>();
-  sorted.forEach((item, idx) => rankMap.set(item.el.id, idx + 1));
-  return elements.map((el) => ({ ...el, zIndex: rankMap.get(el.id) ?? 1 }));
+  return assignZOrder(elements, sortByZOrder(elements));
 }
 
 export type LayerAction = 'front' | 'back' | 'forward' | 'backward';
@@ -481,11 +508,7 @@ export function moveElementLayer(
   id: string,
   action: LayerAction,
 ): BadgeElement[] {
-  const ordered = elements
-    .map((el, index) => ({ el, index }))
-    .sort((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.index - b.index)
-    .map((item) => item.el);
-
+  const ordered = sortByZOrder(elements);
   const idx = ordered.findIndex((el) => el.id === id);
   if (idx === -1) return elements;
 
@@ -497,9 +520,7 @@ export function moveElementLayer(
   else if (action === 'forward') next.splice(Math.min(ordered.length - 1, idx + 1), 0, target);
   else next.splice(Math.max(0, idx - 1), 0, target);
 
-  const rankMap = new Map<string, number>();
-  next.forEach((el, i) => rankMap.set(el.id, i + 1));
-  return elements.map((el) => ({ ...el, zIndex: rankMap.get(el.id) ?? 1 }));
+  return assignZOrder(elements, next);
 }
 
 export interface HslaColor {
@@ -617,8 +638,7 @@ export function hslaToString(h: number, s: number, l: number, a: number): string
 }
 
 export function hslaToHex(h: number, s: number, l: number): string {
-  const [r, g, b] = hslToRgb(h, s, l);
-  return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+  return hslaToString(h, s, l, 1);
 }
 
 /** 取得 Hex 輸入框顯示文字，保留原始 Hex 避免經 HSL 取整造成色偏 */
@@ -647,6 +667,15 @@ export interface BadgeTemplateFile {
   version: 1;
   badgeConfig: BadgeConfig;
   printConfig?: Partial<PrintConfig>;
+}
+
+/** 序列化範本 JSON（供 localStorage 暫存與匯出檔案共用） */
+export function serializeTemplateJson(
+  badgeConfig: BadgeConfig,
+  printConfig: PrintConfig,
+  pretty = false,
+): string {
+  return JSON.stringify({ version: 1, badgeConfig, printConfig }, null, pretty ? 2 : undefined);
 }
 
 const VALID_PAGE_SIZES = new Set<string>(Object.keys(PAGE_SIZES));
@@ -746,14 +775,20 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
     width: bc.width,
     height: bc.height,
     backgroundImage: typeof bc.backgroundImage === 'string' ? bc.backgroundImage : null,
-    bgOpacity: isFiniteNum(bc.bgOpacity) ? bc.bgOpacity : 100,
-    bgOriginalWidth: isFiniteNum(bc.bgOriginalWidth) ? bc.bgOriginalWidth : undefined,
-    bgOriginalHeight: isFiniteNum(bc.bgOriginalHeight) ? bc.bgOriginalHeight : undefined,
+    bgOpacity: isFiniteNum(bc.bgOpacity) ? Math.max(0, Math.min(100, bc.bgOpacity)) : 100,
+    bgOriginalWidth:
+      isFiniteNum(bc.bgOriginalWidth) && bc.bgOriginalWidth > 0 ? bc.bgOriginalWidth : undefined,
+    bgOriginalHeight:
+      isFiniteNum(bc.bgOriginalHeight) && bc.bgOriginalHeight > 0
+        ? bc.bgOriginalHeight
+        : undefined,
     backgroundMode:
       bc.backgroundMode === 'repeat' || bc.backgroundMode === 'custom'
         ? bc.backgroundMode
         : 'stretch',
-    backgroundScale: isFiniteNum(bc.backgroundScale) ? bc.backgroundScale : 100,
+    backgroundScale: isFiniteNum(bc.backgroundScale)
+      ? Math.max(0, Math.min(1000, bc.backgroundScale))
+      : 100,
     backgroundPosition:
       typeof bc.backgroundPosition === 'string' ? bc.backgroundPosition : 'left top',
     backgroundX: isFiniteNum(bc.backgroundX) ? bc.backgroundX : 0,

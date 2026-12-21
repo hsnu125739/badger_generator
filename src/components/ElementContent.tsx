@@ -283,7 +283,8 @@ export default function ElementContent({ element, displayText }: Props) {
           fontWeight: element.fontWeight,
           color: element.color,
           textShadow,
-          letterSpacing: element.letterSpacing ? `${element.letterSpacing}px` : undefined,
+          letterSpacing:
+            !isJustify && element.letterSpacing ? `${element.letterSpacing}px` : undefined,
           lineHeight: element.lineHeight ?? (isWrap ? 1.3 : 1.2),
           whiteSpace: isWrap ? 'pre-wrap' : 'nowrap',
           wordBreak: isWrap ? 'break-word' : 'normal',

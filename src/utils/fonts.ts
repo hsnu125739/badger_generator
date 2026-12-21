@@ -3,7 +3,6 @@ import { FONT_OPTIONS } from './badge.ts';
 export interface FontOption {
   label: string;
   value: string;
-  googleHref?: string;
 }
 
 /** 免費商用 Google Fonts 按需載入對照表（未使用時不發送任何網路請求） */
@@ -71,45 +70,56 @@ export const EXTENDED_FONT_OPTIONS: FontOption[] = [
   },
 ];
 
-const loadedHrefs = new Set<string>();
+const loadingPromises = new Map<string, Promise<void>>();
 
-/** 動態按需注入對應的 Google Fonts <link>，避免首屏多餘請求 */
+/** 動態按需注入對應的 Google Fonts <link>，避免首屏多餘請求與並發下載競態 */
 export function ensureFontLoaded(fontFamily: string): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
   const matched = GOOGLE_FONT_LINKS.filter((entry) => fontFamily.includes(entry.match));
   const pending: Promise<void>[] = [];
 
   for (const entry of matched) {
-    if (loadedHrefs.has(entry.href)) continue;
-    if (document.querySelector(`link[data-badge-font="${entry.match}"]`)) {
-      loadedHrefs.add(entry.href);
+    const existing = loadingPromises.get(entry.href);
+    if (existing) {
+      pending.push(existing);
       continue;
     }
-    loadedHrefs.add(entry.href);
+    if (document.querySelector(`link[data-badge-font="${entry.match}"]`)) {
+      const resolved = Promise.resolve();
+      loadingPromises.set(entry.href, resolved);
+      continue;
+    }
     const link = document.createElement('link');
     link.rel = 'stylesheet';
     link.href = entry.href;
     link.setAttribute('data-badge-font', entry.match);
-    pending.push(
-      new Promise<void>((resolve) => {
-        // 加上 3s 超時防護，避免離線或字型 CDN 過慢時卡死 PDF 生成
-        const timer = window.setTimeout(resolve, 3000);
-        const done = () => {
-          window.clearTimeout(timer);
-          resolve();
-        };
-        link.addEventListener('load', done, { once: true });
-        link.addEventListener('error', done, { once: true });
-      }),
-    );
+    const loadPromise = new Promise<void>((resolve) => {
+      // 加上 3s 超時防護，避免離線或字型 CDN 過慢時卡死 PDF 生成
+      const timer = window.setTimeout(resolve, 3000);
+      const done = (failed: boolean) => {
+        window.clearTimeout(timer);
+        if (failed) {
+          loadingPromises.delete(entry.href);
+          link.remove();
+        }
+        resolve();
+      };
+      link.addEventListener('load', () => done(false), { once: true });
+      link.addEventListener('error', () => done(true), { once: true });
+    });
+    loadingPromises.set(entry.href, loadPromise);
+    pending.push(loadPromise);
     document.head.appendChild(link);
   }
 
   return Promise.all(pending).then(async () => {
     if (document.fonts?.ready) {
+      let timer = 0;
       await Promise.race([
-        document.fonts.ready,
-        new Promise<void>((resolve) => window.setTimeout(resolve, 3000)),
+        document.fonts.ready.then(() => window.clearTimeout(timer)),
+        new Promise<void>((resolve) => {
+          timer = window.setTimeout(resolve, 3000);
+        }),
       ]);
     }
   });
@@ -131,6 +141,6 @@ export async function loadLocalFontFile(file: File): Promise<{ label: string; va
   document.fonts.add(fontFace);
   return {
     label: `${safeFamily}（本機上傳）`,
-    value: `'${safeFamily}', 'Noto Sans TC', sans-serif`,
+    value: `'${safeFamily}', sans-serif`,
   };
 }

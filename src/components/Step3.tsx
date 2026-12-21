@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Download,
   Printer,
@@ -13,13 +13,12 @@ import type { jsPDF as JsPdfType } from 'jspdf';
 import type html2canvasType from 'html2canvas';
 import type { AppState, CropMarkMode, Orientation, PageSizeKey } from '../types.ts';
 import type { UpdateStateFn } from '../App.tsx';
-import ElementContent from './ElementContent.tsx';
+import BadgeSurface from './BadgeSurface.tsx';
 import NumberInput from './NumberInput.tsx';
 import {
   PAGE_SIZES,
   SCALE,
   calculatePrintLayout,
-  getBackgroundStyles,
   getCropMarkSegments,
   sanitizePdfFilename,
   type CropMarkSegment,
@@ -36,9 +35,6 @@ interface BadgeItem {
   isBlank: boolean;
 }
 
-const hasOwn = (obj: Record<string, string>, key: string) =>
-  Object.prototype.hasOwnProperty.call(obj, key);
-
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
@@ -49,7 +45,8 @@ async function waitForImages(container: HTMLElement): Promise<void> {
   const imgs = Array.from(container.querySelectorAll('img'));
   await Promise.all(
     imgs.map((img) => {
-      if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+      // img.complete 涵蓋已載入成功與已載入失敗（naturalWidth === 0），避免重用 DOM 時永久等待
+      if (img.complete) return Promise.resolve();
       return new Promise<void>((resolve) => {
         img.addEventListener('load', () => resolve(), { once: true });
         img.addEventListener('error', () => resolve(), { once: true });
@@ -62,85 +59,11 @@ function preloadBackgroundImage(url: string | null): Promise<void> {
   if (!url) return Promise.resolve();
   return new Promise((resolve) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => resolve();
     img.onerror = () => resolve();
     img.src = url;
   });
-}
-
-/** 將單張名牌渲染為純 inline style 的 DOM，避免 Tailwind v4 oklch() 干擾 html2canvas */
-function BadgeSurface({
-  badgeConfig,
-  data,
-  isBlank,
-  showBorder = false,
-}: {
-  badgeConfig: AppState['badgeConfig'];
-  data: Record<string, string>;
-  isBlank: boolean;
-  showBorder?: boolean;
-}) {
-  return (
-    <div
-      style={{
-        position: 'relative',
-        backgroundColor: '#ffffff',
-        color: '#0f172a',
-        overflow: 'hidden',
-        width: `${badgeConfig.width * SCALE}px`,
-        height: `${badgeConfig.height * SCALE}px`,
-        boxSizing: 'border-box',
-        border: showBorder ? '1px solid #e5e7eb' : 'none',
-        isolation: 'isolate',
-      }}
-    >
-      {/* 卡片背景層（強制鎖定於最底部 z-index: 0） */}
-      {badgeConfig.backgroundImage && (
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            pointerEvents: 'none',
-            zIndex: 0,
-            opacity: (badgeConfig.bgOpacity ?? 100) / 100,
-            ...getBackgroundStyles(badgeConfig),
-          }}
-        />
-      )}
-      {/* 獨立內容圖層 stacking context：任何元素的 zIndex（含置底）都強制高於卡片本身與背景 */}
-      <div
-        style={{
-          position: 'absolute',
-          inset: 0,
-          zIndex: 2,
-          isolation: 'isolate',
-        }}
-      >
-        {badgeConfig.elements.map((el) => {
-          if (isBlank && el.type === 'data') return null;
-          const displayText =
-            el.type === 'data' ? (hasOwn(data, el.content) ? data[el.content] : '') : el.content;
-          return (
-            <div
-              key={el.id}
-              style={{
-                position: 'absolute',
-                left: `${el.x}px`,
-                top: `${el.y}px`,
-                width: `${el.width}px`,
-                height: `${el.height}px`,
-                zIndex: Math.max(1, el.zIndex),
-                transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
-                transformOrigin: 'center center',
-              }}
-            >
-              <ElementContent element={el} displayText={displayText} />
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
 }
 
 /** 依不重疊線段繪製裁切標記（支援預覽與原生列印） */
@@ -326,32 +249,25 @@ export default function Step3({ state, updateState }: Props) {
     };
   }, [layout.pageWidth, layout.pageHeight]);
 
-  // 進入預覽頁時按需載入設計中使用到的雲端字型
-  useEffect(() => {
-    const families = badgeConfig.elements
-      .filter((el) => el.type === 'text' || el.type === 'data')
-      .map((el) => el.fontFamily);
-    if (families.length > 0) {
-      void ensureFontsLoaded(families);
-    }
-  }, [badgeConfig.elements]);
-
   const canExport = layout.fitsOnPage && totalBadges > 0;
 
   const renderSingleBadgeToCanvas = async (
     item: BadgeItem,
     h2c: typeof html2canvasType,
-  ): Promise<HTMLCanvasElement> => {
+  ): Promise<HTMLCanvasElement | null> => {
     await new Promise<void>((resolve) => {
       captureResolveRef.current = resolve;
       setCaptureItem(item);
     });
+    if (cancelRef.current) return null;
     await nextFrame();
+    if (cancelRef.current) return null;
     const container = captureRef.current;
     if (!container || !container.firstElementChild) {
       throw new Error('無法取得名牌渲染容器');
     }
     await waitForImages(container);
+    if (cancelRef.current) return null;
     return h2c(container.firstElementChild as HTMLElement, {
       scale: 2,
       useCORS: true,
@@ -378,6 +294,7 @@ export default function Step3({ state, updateState }: Props) {
         .map((el) => el.fontFamily);
       await ensureFontsLoaded(families);
       await preloadBackgroundImage(badgeConfig.backgroundImage);
+      if (cancelRef.current) return;
 
       const baseSize = PAGE_SIZES[printConfig.pageSize];
       const pdf = new jsPDF({
@@ -400,7 +317,7 @@ export default function Step3({ state, updateState }: Props) {
         }
 
         const canvas = await renderSingleBadgeToCanvas(allBadgesData[i], html2canvas);
-        if (cancelRef.current) break;
+        if (!canvas || cancelRef.current) break;
         const imgData = canvas.toDataURL('image/png');
         // 啟用無損 FAST 壓縮，避免大批次 PDF 膨脹成數十 MB 原始 RGB
         pdf.addImage(imgData, 'PNG', x, y, badgeConfig.width, badgeConfig.height, undefined, 'FAST');
@@ -506,7 +423,7 @@ export default function Step3({ state, updateState }: Props) {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
+                  onClick={() => setCurrentPage(Math.max(0, safeCurrentPage - 1))}
                   disabled={safeCurrentPage === 0}
                   className="p-1 rounded border border-slate-300 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
                   aria-label="上一頁"
@@ -518,7 +435,7 @@ export default function Step3({ state, updateState }: Props) {
                 </span>
                 <button
                   type="button"
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages - 1, p + 1))}
+                  onClick={() => setCurrentPage(Math.min(totalPages - 1, safeCurrentPage + 1))}
                   disabled={safeCurrentPage >= totalPages - 1}
                   className="p-1 rounded border border-slate-300 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
                   aria-label="下一頁"
@@ -598,11 +515,11 @@ export default function Step3({ state, updateState }: Props) {
                       top: `${yMm * previewPxPerMm}px`,
                       width: `${badgeConfig.width * previewPxPerMm}px`,
                       height: `${badgeConfig.height * previewPxPerMm}px`,
-                      border:
+                      outline:
                         printConfig.cropMarks === 'dashed'
                           ? '1px dashed #64748b'
                           : '1px solid #e2e8f0',
-                      boxSizing: 'border-box',
+                      outlineOffset: '-0.5px',
                     }}
                   >
                     <div
@@ -927,8 +844,8 @@ export default function Step3({ state, updateState }: Props) {
                     width: `${badgeConfig.width}mm`,
                     height: `${badgeConfig.height}mm`,
                     overflow: 'hidden',
-                    border: printConfig.cropMarks === 'dashed' ? '0.6px dashed #64748b' : 'none',
-                    boxSizing: 'border-box',
+                    outline: printConfig.cropMarks === 'dashed' ? '0.6px dashed #64748b' : 'none',
+                    outlineOffset: '-0.3px',
                   }}
                 >
                   <div

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { Check, IdCard } from 'lucide-react';
 import Step1 from './components/Step1.tsx';
 import Step2 from './components/Step2.tsx';
@@ -8,8 +8,9 @@ import {
   INITIAL_BADGE_CONFIG,
   INITIAL_PRINT_CONFIG,
   parseTemplateJson,
+  serializeTemplateJson,
 } from './utils/badge.ts';
-import type { FontOption } from './utils/fonts.ts';
+import { ensureFontsLoaded, type FontOption } from './utils/fonts.ts';
 
 const STORAGE_KEY = 'badge-generator-template-v1';
 
@@ -20,7 +21,7 @@ export type UpdateStateFn = (
 function loadSavedTemplate(): {
   badgeConfig: BadgeConfig;
   printConfig: PrintConfig;
-  hasSavedDesign: boolean;
+  loadFailed: boolean;
 } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -28,29 +29,30 @@ function loadSavedTemplate(): {
       return {
         badgeConfig: INITIAL_BADGE_CONFIG,
         printConfig: INITIAL_PRINT_CONFIG,
-        hasSavedDesign: false,
+        loadFailed: false,
       };
     }
     const parsed = parseTemplateJson(JSON.parse(raw));
-    const hasSavedDesign =
-      parsed.badgeConfig.elements.length > 0 || parsed.badgeConfig.backgroundImage !== null;
     return {
       badgeConfig: parsed.badgeConfig,
       printConfig: { ...INITIAL_PRINT_CONFIG, ...parsed.printConfig },
-      hasSavedDesign,
+      loadFailed: false,
     };
   } catch {
     return {
       badgeConfig: INITIAL_BADGE_CONFIG,
       printConfig: INITIAL_PRINT_CONFIG,
-      hasSavedDesign: false,
+      loadFailed: true,
     };
   }
 }
 
 export default function App() {
   const [initial] = useState(loadSavedTemplate);
-  const [storageWarning, setStorageWarning] = useState<string | null>(null);
+  const skipInitialSaveRef = useRef(initial.loadFailed);
+  const [storageWarning, setStorageWarning] = useState<string | null>(
+    initial.loadFailed ? '偵測到本機暫存資料損毀，已改用空白版型（重新編輯後會覆寫暫存）。' : null,
+  );
   const [customFonts, setCustomFonts] = useState<FontOption[]>([]);
   const [state, setState] = useState<AppState>({
     step: 1,
@@ -68,16 +70,18 @@ export default function App() {
     });
   }, []);
 
-  // 僅自動暫存版型與輸出設定（不暫存個人名單資料以保護隱私）
+  // 僅自動暫存版型與輸出設定（不暫存個人名單資料以保護隱私；若原暫存損毀則略過首次寫入）
   useEffect(() => {
+    if (skipInitialSaveRef.current) {
+      skipInitialSaveRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(() => {
       try {
-        const payload = JSON.stringify({
-          version: 1,
-          badgeConfig: state.badgeConfig,
-          printConfig: state.printConfig,
-        });
-        localStorage.setItem(STORAGE_KEY, payload);
+        localStorage.setItem(
+          STORAGE_KEY,
+          serializeTemplateJson(state.badgeConfig, state.printConfig),
+        );
         setStorageWarning(null);
       } catch {
         setStorageWarning(
@@ -88,6 +92,25 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [state.badgeConfig, state.printConfig]);
 
+  // 進入設計或預覽步驟時按需預載使用到的雲端字型（依字型清單去重，拖曳不重複觸發）
+  const fontSignature = Array.from(
+    new Set(
+      state.badgeConfig.elements
+        .filter((el) => el.type === 'text' || el.type === 'data')
+        .map((el) => el.fontFamily),
+    ),
+  )
+    .sort()
+    .join('\n');
+
+  useEffect(() => {
+    if (state.step === 1 || !fontSignature) return;
+    void ensureFontsLoaded(fontSignature.split('\n'));
+  }, [state.step, fontSignature]);
+
+  const hasCurrentDesign =
+    state.badgeConfig.elements.length > 0 || state.badgeConfig.backgroundImage !== null;
+
   const steps: { num: 1 | 2 | 3; label: string }[] = [
     { num: 1, label: '匯入資料' },
     { num: 2, label: '設計名牌' },
@@ -95,7 +118,7 @@ export default function App() {
   ];
 
   return (
-    <div className="h-[100dvh] overflow-hidden flex flex-col">
+    <div className="print-shell h-[100dvh] overflow-hidden flex flex-col">
       <header className="no-print bg-white/95 backdrop-blur-sm px-3 sm:px-5 h-14 flex items-center justify-between border-b border-slate-200 gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
@@ -166,7 +189,7 @@ export default function App() {
           <Step1
             state={state}
             updateState={updateState}
-            hasSavedDesign={initial.hasSavedDesign}
+            hasSavedDesign={hasCurrentDesign}
           />
         )}
         {state.step === 2 && (

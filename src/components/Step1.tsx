@@ -77,6 +77,9 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
     preserveDesign: boolean,
   ) => {
     const { columns, excelData } = readWorkbookSheet(xlsx, wb, sheetName, headerFlag);
+    if (headerFlag && excelData.length === 0) {
+      setError('此工作表只有標題列，沒有有效資料列（若無標題列請取消勾選「第一列為標題列」）。');
+    }
     const allIndices = excelData.map((_, i) => i);
     setSearchQuery('');
     updateState((prev) => ({

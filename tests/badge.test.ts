@@ -1,11 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  INITIAL_BADGE_CONFIG,
   INITIAL_PRINT_CONFIG,
   buildWavePath,
   calculatePrintLayout,
   colorToHexInput,
   computeSnap,
+  createBadgeElement,
   decodeCsvBuffer,
   getCropMarkSegments,
   hexToOutputColor,
@@ -18,8 +20,18 @@ import {
   parseSheetRows,
   parseTemplateJson,
   sanitizePdfFilename,
+  serializeTemplateJson,
 } from '../src/utils/badge.ts';
 import type { BadgeElement } from '../src/types.ts';
+import {
+  BG_TEXTURE_PRESETS,
+  SHAPE_DECO_PRESETS,
+  STARTER_TEMPLATES,
+  buildBackgroundSvg,
+  buildShapeDecoElements,
+  buildShapeDecoThumbUri,
+  buildStarterTemplate,
+} from '../src/utils/presets.ts';
 
 describe('parseSheetRows', () => {
   it('略過前導空列與全空列、處理稀疏陣列與重複欄名、保留 0', () => {
@@ -401,5 +413,107 @@ describe('shape, snap, glow, and rotation helpers', () => {
     assert.equal(t1.letterSpacing, 3.5);
     assert.equal(t1.lineHeight, 1.6);
     assert.equal(t1.rotation, -15);
+  });
+});
+
+describe('presets and starter templates', () => {
+  it('所有內建紋理背景皆產生合法 SVG data URI', () => {
+    for (const preset of BG_TEXTURE_PRESETS) {
+      const uri = buildBackgroundSvg(preset.id, '#2563eb');
+      assert.ok(uri.startsWith('data:image/svg+xml;charset=utf-8,'));
+      const decoded = decodeURIComponent(uri.replace('data:image/svg+xml;charset=utf-8,', ''));
+      assert.ok(decoded.startsWith('<svg '));
+      assert.ok(decoded.endsWith('</svg>'));
+    }
+  });
+
+  it('所有幾何裝飾皆為可編輯的 shape 元素且具合法縮圖 URI', () => {
+    for (const deco of SHAPE_DECO_PRESETS) {
+      const elements = buildShapeDecoElements(deco.id, 90, 54, '#0f766e');
+      assert.ok(elements.length >= 1);
+      for (const el of elements) {
+        assert.equal(el.type, 'shape');
+      }
+      const thumb = buildShapeDecoThumbUri(deco.id, '#0f766e');
+      assert.ok(thumb.startsWith('data:image/svg+xml;charset=utf-8,'));
+    }
+  });
+
+  it('serializeTemplateJson 與 parseTemplateJson 可往返一致，createBadgeElement 填入預設值', () => {
+    const el = createBadgeElement({
+      type: 'shape',
+      content: '波浪裝飾',
+      x: -12,
+      y: 0,
+      width: 380,
+      height: 60,
+      letterSpacing: 0,
+      lineHeight: 1.5,
+      textGlowColor: 'rgba(255, 255, 0, 0.5)',
+      rotation: -15,
+      shapeKind: 'wave',
+      fillColor: '#4f46e5',
+      strokeColor: 'transparent',
+      strokeWidth: 0,
+      strokeStyle: 'dashed',
+      borderRadius: 0,
+      waveCount: 3,
+      waveFill: true,
+    });
+    assert.equal(el.fontSize, 24);
+    assert.equal(el.textAlign, 'left');
+    assert.equal(el.backgroundColor, 'transparent');
+
+    const json = serializeTemplateJson(
+      {
+        ...INITIAL_BADGE_CONFIG,
+        bgOpacity: 0,
+        bgOriginalWidth: 90,
+        bgOriginalHeight: 54,
+        backgroundMode: 'custom',
+        backgroundScale: 120,
+        backgroundX: -5,
+        backgroundY: 0,
+        elements: [el],
+      },
+      { ...INITIAL_PRINT_CONFIG, marginTop: 0, spacingX: 2.5, centerX: true, outputFilename: 'test' },
+      true,
+    );
+    const parsed = parseTemplateJson(JSON.parse(json));
+    assert.equal(parsed.version, 1);
+    assert.equal(parsed.badgeConfig.bgOpacity, 0);
+    assert.equal(parsed.badgeConfig.bgOriginalWidth, 90);
+    assert.equal(parsed.badgeConfig.bgOriginalHeight, 54);
+    assert.equal(parsed.badgeConfig.backgroundMode, 'custom');
+    assert.equal(parsed.badgeConfig.backgroundScale, 120);
+    assert.equal(parsed.badgeConfig.backgroundX, -5);
+    assert.equal(parsed.badgeConfig.backgroundY, 0);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(parsed.badgeConfig.elements[0])),
+      JSON.parse(JSON.stringify(el)),
+    );
+    assert.equal(parsed.printConfig?.marginTop, 0);
+    assert.equal(parsed.printConfig?.spacingX, 2.5);
+    assert.equal(parsed.printConfig?.centerX, true);
+    assert.equal(parsed.printConfig?.outputFilename, 'test');
+  });
+
+  it('所有起手版型通過 parseTemplateJson 驗證且對折桌牌具 180° 旋轉', () => {
+    const cols = ['姓名', '部門', '職稱', '座號'];
+    for (const meta of STARTER_TEMPLATES) {
+      const cfg = buildStarterTemplate(meta.id, cols, '#4f46e5');
+      const parsed = parseTemplateJson({ version: 1, badgeConfig: cfg });
+      assert.equal(parsed.badgeConfig.width, meta.width);
+      assert.equal(parsed.badgeConfig.height, meta.height);
+      assert.ok(parsed.badgeConfig.elements.some((el) => el.type === 'shape'));
+      assert.ok(parsed.badgeConfig.elements.some((el) => el.type === 'data'));
+      if (meta.id === 'tent-card') {
+        assert.ok(parsed.badgeConfig.elements.some((el) => el.rotation === 180));
+      }
+    }
+
+    // 無名單時應自動以固定文字示範，不留下空資料欄
+    const demoCfg = buildStarterTemplate('conference', [], '#dc2626');
+    assert.ok(demoCfg.elements.every((el) => el.type !== 'data'));
   });
 });
