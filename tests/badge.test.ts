@@ -31,6 +31,7 @@ import {
   buildShapeDecoElements,
   buildShapeDecoThumbUri,
   buildStarterTemplate,
+  createDefaultBgPattern,
 } from '../src/utils/presets.ts';
 
 describe('parseSheetRows', () => {
@@ -433,7 +434,8 @@ describe('shape, snap, glow, and rotation helpers', () => {
 describe('presets and starter templates', () => {
   it('所有內建紋理背景皆產生合法 SVG data URI', () => {
     for (const preset of BG_TEXTURE_PRESETS) {
-      const uri = buildBackgroundSvg(preset.id, '#2563eb');
+      const pattern = createDefaultBgPattern(preset.id, '#2563eb');
+      const uri = buildBackgroundSvg(pattern, 90, 54);
       assert.ok(uri.startsWith('data:image/svg+xml;charset=utf-8,'));
       const decoded = decodeURIComponent(uri.replace('data:image/svg+xml;charset=utf-8,', ''));
       assert.ok(decoded.startsWith('<svg '));
@@ -441,16 +443,127 @@ describe('presets and starter templates', () => {
     }
   });
 
-  it('所有幾何裝飾皆為可編輯的 shape 元素且具合法縮圖 URI', () => {
+  it('支援放射狀漸層、角落多曲線寬高限制與斜紋／菱格紋任意角度', () => {
+    const decodeSvg = (uri: string) =>
+      decodeURIComponent(uri.replace('data:image/svg+xml;charset=utf-8,', ''));
+
+    const radial = decodeSvg(
+      buildBackgroundSvg({
+        id: 'soft-gradient',
+        color1: '#4f46e5',
+        color2: 'transparent',
+        gradientDir: 'radial',
+      }),
+    );
+    assert.ok(radial.includes('<radialGradient id="g"'));
+    assert.ok(radial.includes('stop-opacity="0"'));
+
+    const curves = decodeSvg(
+      buildBackgroundSvg({
+        id: 'corner-curves',
+        color1: '#0ea5e9',
+        corner: 'tl',
+        widthPct: 70,
+        heightPct: 80,
+        washOpacity: 25,
+      }),
+    );
+    assert.ok(curves.includes('translate(360 216) scale(0.700 0.800) translate(-360 -216)'));
+    assert.ok(curves.includes('translate(360 216) scale(-1 -1)'));
+    assert.ok(curves.includes('fill-opacity="0.25"'));
+
+    const stripes = decodeSvg(
+      buildBackgroundSvg(
+        { id: 'stripes', color1: '#2563eb', color2: '#ffffff', angle: 30, size: 3, spacing: 18 },
+        70,
+        100,
+      ),
+    );
+    assert.ok(stripes.includes('viewBox="0 0 280 400"'));
+    assert.ok(stripes.includes('patternTransform="rotate(30)"'));
+
+    const diamond = decodeSvg(
+      buildBackgroundSvg(
+        { id: 'diamond', color1: '#2563eb', color2: 'transparent', angle: 60, size: 1.5, spacing: 36 },
+        90,
+        54,
+      ),
+    );
+    assert.ok(diamond.includes('viewBox="0 0 360 216"'));
+    assert.ok(diamond.includes('patternTransform="rotate(60)"'));
+  });
+
+  it('所有幾何裝飾皆為可編輯的 shape 元素、具 decoId 與合法縮圖 URI', () => {
     for (const deco of SHAPE_DECO_PRESETS) {
       const elements = buildShapeDecoElements(deco.id, 90, 54, '#0f766e');
       assert.ok(elements.length >= 1);
       for (const el of elements) {
         assert.equal(el.type, 'shape');
+        assert.equal(el.decoId, deco.id);
       }
       const thumb = buildShapeDecoThumbUri(deco.id, '#0f766e');
       assert.ok(thumb.startsWith('data:image/svg+xml;charset=utf-8,'));
     }
+  });
+
+  it('parseTemplateJson 正確驗證與夾限 bgPattern / decoId，並相容舊版範本', () => {
+    const parsed = parseTemplateJson({
+      version: 1,
+      badgeConfig: {
+        width: 90,
+        height: 54,
+        backgroundImage: 'data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E',
+        bgPattern: {
+          id: 'corner-curves',
+          color1: '#4f46e5',
+          corner: 'bl',
+          widthPct: 150, // 夾至 100
+          heightPct: 10, // 夾至 30
+          washOpacity: 55,
+          angle: 200, // 夾至 180
+        },
+        elements: [
+          {
+            id: 'd1',
+            type: 'shape',
+            content: '頂部橫幅',
+            x: 0,
+            y: 0,
+            width: 360,
+            height: 50,
+            decoId: 'top-banner',
+          },
+          {
+            id: 'd2',
+            type: 'shape',
+            content: '未知裝飾',
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 40,
+            decoId: 'nonexistent',
+          },
+        ],
+      },
+    });
+    assert.deepEqual(parsed.badgeConfig.bgPattern, {
+      id: 'corner-curves',
+      color1: '#4f46e5',
+      corner: 'bl',
+      widthPct: 100,
+      heightPct: 30,
+      washOpacity: 55,
+      angle: 180,
+    });
+    assert.equal(parsed.badgeConfig.elements[0].decoId, 'top-banner');
+    assert.equal(parsed.badgeConfig.elements[1].decoId, undefined);
+
+    // 舊版無 bgPattern / decoId
+    const legacy = parseTemplateJson({
+      version: 1,
+      badgeConfig: { width: 90, height: 54, elements: [] },
+    });
+    assert.equal(legacy.badgeConfig.bgPattern, undefined);
   });
 
   it('serializeTemplateJson 與 parseTemplateJson 可往返一致，createBadgeElement 填入預設值', () => {

@@ -299,8 +299,9 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
     (id: string) => {
       const source = badgeConfigRef.current.elements.find((el) => el.id === id);
       if (!source) return;
+      const { decoId: _decoId, ...rest } = source;
       const copy: BadgeElement = {
-        ...source,
+        ...rest,
         id: createId(),
         x: source.x + 12,
         y: source.y + 12,

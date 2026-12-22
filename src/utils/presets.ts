@@ -1,4 +1,15 @@
-import type { BadgeConfig, BadgeElement, ShapeKind, StrokeStyle } from '../types.ts';
+import type {
+  BadgeConfig,
+  BadgeElement,
+  BgPatternConfig,
+  BgTextureId,
+  CornerPos,
+  GradientDir,
+  PolyDensity,
+  ShapeDecoId,
+  ShapeKind,
+  StrokeStyle,
+} from '../types.ts';
 import {
   FONT_OPTIONS,
   SCALE,
@@ -10,6 +21,11 @@ import {
   parseColor,
 } from './badge.ts';
 
+export type { BgTextureId, ShapeDecoId };
+
+/** 內建背景樣式與形狀裝飾預設主題色 */
+export const DEFAULT_THEME_COLOR = '#4f46e5';
+
 function toSvgDataUri(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.trim())}`;
 }
@@ -20,66 +36,355 @@ function colorWithAlpha(color: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${Number(Math.max(0, Math.min(1, alpha)).toFixed(2))})`;
 }
 
-export type BgTextureId =
-  | 'soft-gradient'
-  | 'corner-glow'
-  | 'dots'
-  | 'stripes'
-  | 'grid'
-  | 'diamond'
-  | 'paper';
+function toHexAndAlpha(color: string): { hex: string; alpha: number } {
+  const { h, s, l, a } = parseColor(color);
+  const [r, g, b] = hslToRgb(h, s, l);
+  const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+  return { hex, alpha: Number(Math.max(0, Math.min(1, a)).toFixed(3)) };
+}
 
 export interface BgTexturePreset {
   id: BgTextureId;
   label: string;
-  mode: BadgeConfig['backgroundMode'];
-  tileMm?: { w: number; h: number };
 }
 
 /** 純紋理／漸層向量背景（無法以單一基本形狀表現的底紋） */
 export const BG_TEXTURE_PRESETS: BgTexturePreset[] = [
-  { id: 'soft-gradient', label: '柔和漸層', mode: 'stretch' },
-  { id: 'corner-glow', label: '角落柔光', mode: 'stretch' },
-  { id: 'dots', label: '細點陣', mode: 'repeat', tileMm: { w: 6, h: 6 } },
-  { id: 'stripes', label: '輕斜紋', mode: 'repeat', tileMm: { w: 8, h: 8 } },
-  { id: 'grid', label: '細格紋', mode: 'repeat', tileMm: { w: 8, h: 8 } },
-  { id: 'diamond', label: '菱格紋', mode: 'repeat', tileMm: { w: 10, h: 10 } },
-  { id: 'paper', label: '暖米紙感', mode: 'stretch' },
+  { id: 'soft-gradient', label: '柔和漸層' },
+  { id: 'corner-glow', label: '角落柔光' },
+  { id: 'corner-curves', label: '角落多曲線' },
+  { id: 'low-poly', label: '低多邊形' },
+  { id: 'dots', label: '細點陣' },
+  { id: 'stripes', label: '輕斜紋' },
+  { id: 'grid', label: '細格紋' },
+  { id: 'diamond', label: '菱格紋' },
+  { id: 'paper', label: '暖米紙感' },
 ];
 
-/** 依主題色產生向量 SVG 背景圖 data URI */
-export function buildBackgroundSvg(id: BgTextureId, themeColor: string): string {
-  const c06 = colorWithAlpha(themeColor, 0.06);
-  const c09 = colorWithAlpha(themeColor, 0.09);
-  const c12 = colorWithAlpha(themeColor, 0.12);
-  const c16 = colorWithAlpha(themeColor, 0.16);
-  const c22 = colorWithAlpha(themeColor, 0.22);
+function hslColor(h: number, s: number, l: number, a = 1): string {
+  const [r, g, b] = hslToRgb(((h % 360) + 360) % 360, Math.max(0, Math.min(100, s)), Math.max(0, Math.min(100, l)));
+  return a >= 1
+    ? `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`
+    : `rgba(${r}, ${g}, ${b}, ${Number(Math.max(0, Math.min(1, a)).toFixed(2))})`;
+}
 
+/** 依主色計算明亮的 Low Poly 對比色 */
+export function defaultLowPolyContrast(color: string): string {
+  const { h, s } = parseColor(color);
+  const sat = Math.min(96, Math.max(74, s < 12 ? 74 : s + 12));
+  const contrastH =
+    h >= 170 && h <= 235
+      ? (h + 206) % 360 // 天藍／藍 → 明亮暖黃
+      : h > 235 && h <= 285
+        ? (h + 150) % 360 // 靛藍／紫 → 暖桃金
+        : (h + 185) % 360;
+  return hslColor(contrastH, sat, 66);
+}
+
+/** 建立指定內建背景樣式的預設可調參數 */
+export function createDefaultBgPattern(
+  id: BgTextureId,
+  themeColor = DEFAULT_THEME_COLOR,
+): BgPatternConfig {
   switch (id) {
     case 'soft-gradient':
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c16}"/><stop offset="55%" stop-color="#ffffff"/><stop offset="100%" stop-color="${c22}"/></linearGradient></defs><rect width="360" height="216" fill="url(#g)"/></svg>`);
+      return {
+        id,
+        color1: colorWithAlpha(themeColor, 0.22),
+        color2: '#ffffff',
+        gradientDir: 'diag-br',
+      };
     case 'corner-glow':
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><defs><radialGradient id="r1" cx="0.92" cy="0.08" r="0.65"><stop offset="0%" stop-color="${c22}"/><stop offset="100%" stop-color="rgba(255,255,255,0)"/></radialGradient><radialGradient id="r2" cx="0.06" cy="0.94" r="0.55"><stop offset="0%" stop-color="${c16}"/><stop offset="100%" stop-color="rgba(255,255,255,0)"/></radialGradient></defs><rect width="360" height="216" fill="#ffffff"/><rect width="360" height="216" fill="url(#r1)"/><rect width="360" height="216" fill="url(#r2)"/></svg>`);
+      return {
+        id,
+        color1: colorWithAlpha(themeColor, 0.24),
+        color2: colorWithAlpha(themeColor, 0.16),
+        glowPos: 'tr-bl',
+        glowSize: 65,
+      };
+    case 'corner-curves':
+      return {
+        id,
+        color1: themeColor,
+        corner: 'br',
+        widthPct: 70,
+        heightPct: 100,
+        washOpacity: 100,
+      };
+    case 'low-poly':
+      return {
+        id,
+        color1: themeColor,
+        color2: defaultLowPolyContrast(themeColor),
+        polyDensity: 'mid',
+        centerVeil: 45,
+      };
     case 'dots':
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect width="24" height="24" fill="#ffffff"/><circle cx="6" cy="6" r="1.4" fill="${c22}"/><circle cx="18" cy="18" r="1.4" fill="${c22}"/></svg>`);
+      return {
+        id,
+        color1: colorWithAlpha(themeColor, 0.22),
+        color2: '#ffffff',
+        size: 1.4,
+        spacing: 24,
+      };
     case 'stripes':
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" fill="#ffffff"/><path d="M-8 8L8-8M-8 24L24-8M-8 40L40-8M8 40L40 8M24 40L40 24" stroke="${c12}" stroke-width="4"/></svg>`);
+      return {
+        id,
+        color1: colorWithAlpha(themeColor, 0.14),
+        color2: '#ffffff',
+        angle: 45,
+        size: 4,
+        spacing: 16,
+      };
     case 'grid':
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" fill="#ffffff"/><path d="M32 0H0V32" fill="none" stroke="${c12}" stroke-width="1"/></svg>`);
+      return {
+        id,
+        color1: colorWithAlpha(themeColor, 0.14),
+        color2: '#ffffff',
+        size: 1,
+        spacing: 32,
+      };
     case 'diamond':
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect width="40" height="40" fill="#ffffff"/><path d="M20 0L40 20L20 40L0 20Z" fill="none" stroke="${c09}" stroke-width="1.2"/></svg>`);
+      return {
+        id,
+        color1: colorWithAlpha(themeColor, 0.12),
+        color2: '#ffffff',
+        angle: 0,
+        size: 1.2,
+        spacing: 40,
+      };
     case 'paper':
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><rect width="360" height="216" fill="#fcfaf5"/><rect width="360" height="216" fill="${c06}"/></svg>`);
+      return {
+        id,
+        color1: '#fcfaf5',
+        color2: colorWithAlpha(themeColor, 0.06),
+      };
   }
 }
 
-export type ShapeDecoId =
-  | 'top-banner'
-  | 'left-stripe'
-  | 'bottom-wave'
-  | 'inner-frame'
-  | 'corner-arc'
-  | 'diag-ribbon';
+const CORNER_FLIP_TRANSFORM: Record<CornerPos, string> = {
+  br: '',
+  bl: 'translate(360 0) scale(-1 1)',
+  tr: 'translate(0 216) scale(1 -1)',
+  tl: 'translate(360 216) scale(-1 -1)',
+};
+
+const GRADIENT_COORDS: Record<Exclude<GradientDir, 'radial'>, [number, number, number, number]> = {
+  'diag-br': [0, 0, 1, 1],
+  right: [0, 0, 1, 0],
+  down: [0, 0, 0, 1],
+  'diag-bl': [1, 0, 0, 1],
+};
+
+const POLY_DENSITY_GRID: Record<PolyDensity, [number, number]> = {
+  low: [6, 4],
+  mid: [9, 6],
+  high: [12, 8],
+};
+
+// 原始曲線寬度橫跨 x:[98..360] (262)，正規化至 [0..360] 以確保寬高限制百分比精準
+const nx = (x: number) => (((x - 98) * 360) / 262).toFixed(1);
+
+/** 角落多曲線裝飾背景（依主色衍生層次，並精準依角落縮放寬高限制百分比） */
+function buildCornerCurvesSvg(pattern: BgPatternConfig): string {
+  const { h, s, l } = parseColor(pattern.color1);
+  const sat = s < 10 ? 20 : s;
+  const dark = hslColor(h, Math.min(88, sat + 8), Math.max(26, l - 10));
+  const mid = hslColor(h, sat, Math.min(68, l + 8));
+  const light = hslColor(h - 14, Math.max(38, sat - 8), Math.min(84, l + 24));
+  const pale = hslColor(h - 14, Math.max(30, sat - 18), 94);
+  const edgeWash = hslColor(h - 10, Math.max(25, sat - 20), 92);
+
+  const widthPct = Math.max(30, Math.min(100, pattern.widthPct ?? 70));
+  const heightPct = Math.max(30, Math.min(100, pattern.heightPct ?? 100));
+  const washAlpha = Number((Math.max(0, Math.min(100, pattern.washOpacity ?? 100)) / 100).toFixed(2));
+  const cornerFlip = CORNER_FLIP_TRANSFORM[pattern.corner ?? 'br'];
+  const curveScale = `translate(360 216) scale(${(widthPct / 100).toFixed(3)} ${(heightPct / 100).toFixed(3)}) translate(-360 -216)`;
+
+  const ribbons = `
+    <path d="M${nx(188)} 216 C${nx(252)} 146, ${nx(290)} 78, ${nx(342)} 0 L360 0 L360 216 Z" fill="url(#r1)"/>
+    <path d="M${nx(236)} 216 C${nx(288)} 156, ${nx(318)} 92, ${nx(354)} 0 L360 0 L360 216 Z" fill="url(#r2)"/>
+    <path d="M${nx(276)} 216 C${nx(318)} 164, ${nx(344)} 108, 360 36 L360 216 Z" fill="#ffffff" fill-opacity="0.22"/>
+    <path d="M${nx(98)} 216 C${nx(178)} 160, ${nx(276)} 176, 360 118 L360 216 Z" fill="url(#r3)"/>
+    <path d="M${nx(138)} 216 C${nx(214)} 176, ${nx(296)} 164, 360 134 L360 164 C${nx(290)} 190, ${nx(218)} 198, ${nx(182)} 216 Z" fill="url(#r4)"/>
+    <path d="M${nx(258)} 216 C${nx(302)} 194, ${nx(336)} 174, 360 156 L360 216 Z" fill="#ffffff" fill-opacity="0.5"/>`;
+
+  const body = `
+    <rect width="360" height="216" fill="url(#bg)" fill-opacity="${washAlpha}"/>
+    <g transform="${curveScale}">${ribbons}</g>`;
+
+  return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="0.4">
+        <stop offset="0%" stop-color="${edgeWash}"/>
+        <stop offset="32%" stop-color="#ffffff"/>
+        <stop offset="78%" stop-color="#ffffff"/>
+        <stop offset="100%" stop-color="${pale}"/>
+      </linearGradient>
+      <linearGradient id="r1" x1="0.2" y1="1" x2="0.9" y2="0">
+        <stop offset="0%" stop-color="${dark}"/>
+        <stop offset="100%" stop-color="${mid}"/>
+      </linearGradient>
+      <linearGradient id="r2" x1="0" y1="0.8" x2="1" y2="0.1">
+        <stop offset="0%" stop-color="${mid}" stop-opacity="0.82"/>
+        <stop offset="100%" stop-color="${dark}" stop-opacity="0.72"/>
+      </linearGradient>
+      <linearGradient id="r3" x1="0" y1="1" x2="1" y2="0.3">
+        <stop offset="0%" stop-color="${light}" stop-opacity="0.88"/>
+        <stop offset="100%" stop-color="${pale}" stop-opacity="0.95"/>
+      </linearGradient>
+      <linearGradient id="r4" x1="0" y1="0.5" x2="1" y2="0.5">
+        <stop offset="0%" stop-color="#ffffff" stop-opacity="0.78"/>
+        <stop offset="100%" stop-color="${light}" stop-opacity="0.52"/>
+      </linearGradient>
+    </defs>
+    <rect width="360" height="216" fill="#ffffff"/>
+    ${cornerFlip ? `<g transform="${cornerFlip}">${body}</g>` : body}
+  </svg>`);
+}
+
+/** 低多邊形（Low Poly）對比色漸層背景（支援左右自訂雙色、密度與中央柔白遮罩） */
+function buildLowPolySvg(pattern: BgPatternConfig): string {
+  const p1 = parseColor(pattern.color1);
+  const p2 = parseColor(pattern.color2 ?? defaultLowPolyContrast(pattern.color1));
+  const c1 = hslToRgb(p1.h, p1.s, Math.max(38, Math.min(72, p1.l)));
+  const c2 = hslToRgb(p2.h, p2.s, Math.max(42, Math.min(76, p2.l)));
+  const veil = Math.max(0, Math.min(100, pattern.centerVeil ?? 45)) / 100;
+  const [cols, rows] = POLY_DENSITY_GRID[pattern.polyDensity ?? 'mid'];
+
+  const w = 360;
+  const ht = 216;
+  const cw = w / cols;
+  const ch = ht / rows;
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+
+  const facetColor = (cx: number, cy: number, idx: number): string => {
+    const nxPos = cx / w;
+    const nyPos = cy / ht;
+    const t = Math.max(0, Math.min(1, nxPos * 0.78 + (1 - nyPos) * 0.22));
+    // 由左色經中央柔白過渡到右色，避免 RGB 線性混色灰濁並兼顧中央文字可讀性
+    const edgeWeight = Math.min(1, Math.abs(t - 0.5) * 2.15);
+    const base = t < 0.5 ? c1 : c2;
+    const centerBell = Math.exp(-(((nxPos - 0.5) ** 2) / 0.18 + ((nyPos - 0.48) ** 2) / 0.28));
+    const mixFloor = 1 - veil * 0.86;
+    const baseEdge = edgeWeight * 0.92 + (1 - edgeWeight) * mixFloor * 0.55;
+    const strength = Math.max(0.08, baseEdge * (1 - centerBell * veil));
+    const hash = Math.abs(Math.sin(idx * 12.9898 + 78.233) * 43758.5453) % 1;
+    const facetBoost = 0.78 + hash * 0.34;
+    const finalMix = Math.min(1, strength * facetBoost);
+
+    const mix = (chVal: number) => clamp(255 - (255 - chVal) * finalMix);
+    return `#${[mix(base[0]), mix(base[1]), mix(base[2])]
+      .map((v) => v.toString(16).padStart(2, '0'))
+      .join('')}`;
+  };
+
+  const pts: string[] = [];
+  let idx = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x0 = c * cw;
+      const y0 = r * ch;
+      const x1 = x0 + cw;
+      const y1 = y0 + ch;
+      const flip = (r + c) % 2 === 0;
+      const tris: [[number, number], [number, number], [number, number]][] = flip
+        ? [
+            [[x0, y0], [x1, y0], [x0, y1]],
+            [[x1, y0], [x1, y1], [x0, y1]],
+          ]
+        : [
+            [[x0, y0], [x1, y0], [x1, y1]],
+            [[x0, y0], [x1, y1], [x0, y1]],
+          ];
+      for (const [pt1, pt2, pt3] of tris) {
+        const cx = (pt1[0] + pt2[0] + pt3[0]) / 3;
+        const cy = (pt1[1] + pt2[1] + pt3[1]) / 3;
+        const fill = facetColor(cx, cy, idx++);
+        pts.push(
+          `<polygon points="${pt1[0].toFixed(1)},${pt1[1].toFixed(1)} ${pt2[0].toFixed(1)},${pt2[1].toFixed(1)} ${pt3[0].toFixed(1)},${pt3[1].toFixed(1)}" fill="${fill}" stroke="${fill}" stroke-width="0.8"/>`,
+        );
+      }
+    }
+  }
+  return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${ht}" preserveAspectRatio="none">${pts.join('')}</svg>`);
+}
+
+/** 依完整參數產生向量 SVG 背景圖 data URI（重複紋理依名牌比例產生，任意角度皆無接縫、不變形） */
+export function buildBackgroundSvg(
+  pattern: BgPatternConfig,
+  badgeWidthMm = 90,
+  badgeHeightMm = 54,
+): string {
+  const w = Math.max(10, Math.round(badgeWidthMm * SCALE));
+  const h = Math.max(10, Math.round(badgeHeightMm * SCALE));
+  const c1 = toHexAndAlpha(pattern.color1);
+  const c2 = toHexAndAlpha(pattern.color2 ?? '#ffffff');
+
+  switch (pattern.id) {
+    case 'soft-gradient': {
+      const dir = pattern.gradientDir ?? 'diag-br';
+      const gradDef =
+        dir === 'radial'
+          ? `<radialGradient id="g" cx="0.5" cy="0.5" r="0.72"><stop offset="0%" stop-color="${c1.hex}" stop-opacity="${c1.alpha}"/><stop offset="100%" stop-color="${c2.hex}" stop-opacity="${c2.alpha}"/></radialGradient>`
+          : (() => {
+              const [x1, y1, x2, y2] = GRADIENT_COORDS[dir];
+              return `<linearGradient id="g" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"><stop offset="0%" stop-color="${c1.hex}" stop-opacity="${c1.alpha}"/><stop offset="100%" stop-color="${c2.hex}" stop-opacity="${c2.alpha}"/></linearGradient>`;
+            })();
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><defs>${gradDef}</defs><rect width="360" height="216" fill="url(#g)"/></svg>`);
+    }
+    case 'corner-glow': {
+      const rMain = Math.max(0.25, Math.min(1, (pattern.glowSize ?? 65) / 100));
+      const rSub = Number((rMain * 0.85).toFixed(2));
+      const pos = pattern.glowPos ?? 'tr-bl';
+      const glow = (id: string, cx: number, cy: number, r: number, c: { hex: string; alpha: number }) =>
+        `<radialGradient id="${id}" cx="${cx}" cy="${cy}" r="${r}"><stop offset="0%" stop-color="${c.hex}" stop-opacity="${c.alpha}"/><stop offset="100%" stop-color="${c.hex}" stop-opacity="0"/></radialGradient>`;
+      const glows =
+        pos === 'all'
+          ? [
+              glow('r1', 0.08, 0.08, Number((rMain * 0.78).toFixed(2)), c1),
+              glow('r2', 0.92, 0.08, Number((rMain * 0.78).toFixed(2)), c2),
+              glow('r3', 0.08, 0.92, Number((rMain * 0.78).toFixed(2)), c2),
+              glow('r4', 0.92, 0.92, Number((rMain * 0.78).toFixed(2)), c1),
+            ]
+          : pos === 'tl-br'
+            ? [glow('r1', 0.08, 0.08, rMain, c1), glow('r2', 0.92, 0.94, rSub, c2)]
+            : [glow('r1', 0.92, 0.08, rMain, c1), glow('r2', 0.06, 0.94, rSub, c2)];
+      const rects = glows.map((_, i) => `<rect width="360" height="216" fill="url(#r${i + 1})"/>`).join('');
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><defs>${glows.join('')}</defs><rect width="360" height="216" fill="#ffffff"/>${rects}</svg>`);
+    }
+    case 'corner-curves':
+      return buildCornerCurvesSvg(pattern);
+    case 'low-poly':
+      return buildLowPolySvg(pattern);
+    case 'dots': {
+      const spacing = Math.max(8, Math.min(120, pattern.spacing ?? 24));
+      const radius = Math.max(0.4, Math.min(spacing / 3, pattern.size ?? 1.4));
+      const q = spacing / 4;
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}"><circle cx="${q}" cy="${q}" r="${radius}" fill="${c1.hex}" fill-opacity="${c1.alpha}"/><circle cx="${q * 3}" cy="${q * 3}" r="${radius}" fill="${c1.hex}" fill-opacity="${c1.alpha}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`);
+    }
+    case 'stripes': {
+      const spacing = Math.max(6, Math.min(120, pattern.spacing ?? 16));
+      const size = Math.max(0.5, Math.min(spacing, pattern.size ?? 4));
+      const angle = Math.max(0, Math.min(180, pattern.angle ?? 45));
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}" patternTransform="rotate(${angle})"><rect x="0" y="0" width="${size}" height="${spacing}" fill="${c1.hex}" fill-opacity="${c1.alpha}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`);
+    }
+    case 'grid': {
+      const spacing = Math.max(8, Math.min(140, pattern.spacing ?? 32));
+      const strokeW = Math.max(0.4, Math.min(8, pattern.size ?? 1));
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}"><path d="M${spacing} 0H0V${spacing}" fill="none" stroke="${c1.hex}" stroke-opacity="${c1.alpha}" stroke-width="${strokeW}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`);
+    }
+    case 'diamond': {
+      const spacing = Math.max(10, Math.min(160, pattern.spacing ?? 40));
+      const strokeW = Math.max(0.4, Math.min(8, pattern.size ?? 1.2));
+      const angle = Math.max(0, Math.min(180, pattern.angle ?? 0));
+      const half = spacing / 2;
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}" patternTransform="rotate(${angle})"><path d="M${half} 0L${spacing} ${half}L${half} ${spacing}L0 ${half}Z" fill="none" stroke="${c1.hex}" stroke-opacity="${c1.alpha}" stroke-width="${strokeW}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`);
+    }
+    case 'paper':
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><rect width="360" height="216" fill="${c1.hex}" fill-opacity="${c1.alpha}"/><rect width="360" height="216" fill="${c2.hex}" fill-opacity="${c2.alpha}"/></svg>`);
+  }
+}
 
 export interface ShapeDecoPreset {
   id: ShapeDecoId;
@@ -194,20 +499,21 @@ function makeText(
   });
 }
 
-/** 依目前名牌尺寸建立可編輯的裝飾形狀元素 */
+/** 依目前名牌尺寸建立可編輯的裝飾形狀元素（附帶 decoId 供面板多選切換） */
 export function buildShapeDecoElements(
   id: ShapeDecoId,
   badgeWidthMm: number,
   badgeHeightMm: number,
-  themeColor: string,
+  themeColor = DEFAULT_THEME_COLOR,
 ): BadgeElement[] {
   const w = badgeWidthMm * SCALE;
   const h = badgeHeightMm * SCALE;
   const soft = colorWithAlpha(themeColor, 0.22);
+  const tag = (els: BadgeElement[]) => els.map((el) => ({ ...el, decoId: id }));
 
   switch (id) {
     case 'top-banner':
-      return [
+      return tag([
         makeShape('rect', {
           x: -4,
           y: -4,
@@ -216,9 +522,9 @@ export function buildShapeDecoElements(
           fillColor: themeColor,
           content: '頂部橫幅',
         }),
-      ];
+      ]);
     case 'left-stripe':
-      return [
+      return tag([
         makeShape('rect', {
           x: -4,
           y: -4,
@@ -227,9 +533,9 @@ export function buildShapeDecoElements(
           fillColor: themeColor,
           content: '左側色條',
         }),
-      ];
+      ]);
     case 'bottom-wave':
-      return [
+      return tag([
         makeShape('wave', {
           x: -8,
           y: h * 0.72,
@@ -240,9 +546,9 @@ export function buildShapeDecoElements(
           waveFill: true,
           content: '底部波浪',
         }),
-      ];
+      ]);
     case 'inner-frame':
-      return [
+      return tag([
         makeShape('rect', {
           x: 12,
           y: 12,
@@ -254,9 +560,9 @@ export function buildShapeDecoElements(
           borderRadius: 6,
           content: '細線內框',
         }),
-      ];
+      ]);
     case 'corner-arc':
-      return [
+      return tag([
         makeShape('ellipse', {
           x: w * 0.74,
           y: -h * 0.34,
@@ -265,9 +571,9 @@ export function buildShapeDecoElements(
           fillColor: soft,
           content: '角落圓弧',
         }),
-      ];
+      ]);
     case 'diag-ribbon':
-      return [
+      return tag([
         makeShape('rect', {
           x: w * 0.62,
           y: h * 0.64,
@@ -277,7 +583,7 @@ export function buildShapeDecoElements(
           rotation: -28,
           content: '斜角底飾',
         }),
-      ];
+      ]);
   }
 }
 
@@ -403,14 +709,13 @@ export function buildStarterTemplate(
     const org = dataOrText(c.org, '品牌設計中心');
     const title = dataOrText(c.title, '設計總監');
     const code = dataOrText(c.code, '002');
+    const bgPattern = createDefaultBgPattern('dots', themeColor);
     return {
       ...base,
       width: wMm,
       height: hMm,
-      backgroundImage: buildBackgroundSvg('dots', themeColor),
-      backgroundMode: 'repeat',
-      bgOriginalWidth: 6,
-      bgOriginalHeight: 6,
+      bgPattern,
+      backgroundImage: buildBackgroundSvg(bgPattern, wMm, hMm),
       bgOpacity: 65,
       elements: normalizeZOrder([
         makeShape('rect', { x: -4, y: -4, width: 20, height: h + 8, fillColor: themeColor, content: '左側色條' }),
@@ -457,11 +762,13 @@ export function buildStarterTemplate(
     const name = dataOrText(c.name, '張雅婷');
     const org = dataOrText(c.org, '資料科學組');
     const title = dataOrText(c.title, '主任研究員');
+    const bgPattern = createDefaultBgPattern('paper', themeColor);
     return {
       ...base,
       width: wMm,
       height: hMm,
-      backgroundImage: buildBackgroundSvg('paper', themeColor),
+      bgPattern,
+      backgroundImage: buildBackgroundSvg(bgPattern, wMm, hMm),
       elements: normalizeZOrder([
         makeShape('rect', { x: 18, y: 18, width: w - 36, height: h - 36, fillColor: 'transparent', strokeColor: themeColor, strokeWidth: 1.5, content: '外框細線' }),
         makeShape('rect', { x: 24, y: 24, width: w - 48, height: h - 48, fillColor: 'transparent', strokeColor: colorWithAlpha(themeColor, 0.35), strokeWidth: 1, content: '內框細線' }),
@@ -481,11 +788,13 @@ export function buildStarterTemplate(
     const name = dataOrText(c.name, '黃建宏');
     const org = dataOrText(c.org, '財務管理處');
     const title = dataOrText(c.title, '資深專員');
+    const bgPattern = createDefaultBgPattern('soft-gradient', themeColor);
     return {
       ...base,
       width: wMm,
       height: hMm,
-      backgroundImage: buildBackgroundSvg('soft-gradient', themeColor),
+      bgPattern,
+      backgroundImage: buildBackgroundSvg(bgPattern, wMm, hMm),
       bgOpacity: 60,
       elements: normalizeZOrder([
         makeShape('wave', { x: -12, y: h - 104, width: w + 24, height: 68, fillColor: colorWithAlpha(themeColor, 0.28), waveCount: 3, waveFill: true, content: '後層波浪' }),

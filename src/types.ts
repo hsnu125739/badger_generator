@@ -4,6 +4,45 @@ export type CropMarkMode = 'none' | 'dashed' | 'marks';
 export type TextOverflowMode = 'visible' | 'hidden' | 'shrink' | 'wrap';
 export type ShapeKind = 'line' | 'rect' | 'ellipse' | 'triangle' | 'wave';
 export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
+export type BgTextureId =
+  | 'soft-gradient'
+  | 'corner-glow'
+  | 'corner-curves'
+  | 'low-poly'
+  | 'dots'
+  | 'stripes'
+  | 'grid'
+  | 'diamond'
+  | 'paper';
+export type ShapeDecoId =
+  | 'top-banner'
+  | 'left-stripe'
+  | 'bottom-wave'
+  | 'inner-frame'
+  | 'corner-arc'
+  | 'diag-ribbon';
+export type GradientDir = 'diag-br' | 'right' | 'down' | 'diag-bl' | 'radial';
+export type CornerPos = 'br' | 'bl' | 'tr' | 'tl';
+export type GlowPos = 'tr-bl' | 'tl-br' | 'all';
+export type PolyDensity = 'low' | 'mid' | 'high';
+
+export interface BgPatternConfig {
+  id: BgTextureId;
+  color1: string;
+  color2?: string;
+  gradientDir?: GradientDir;
+  corner?: CornerPos;
+  widthPct?: number; // 30..100（corner-curves 寬度限制）
+  heightPct?: number; // 30..100（corner-curves 高度限制）
+  washOpacity?: number; // 0..100（corner-curves 底色暈染）
+  glowPos?: GlowPos;
+  glowSize?: number; // 25..100
+  polyDensity?: PolyDensity;
+  centerVeil?: number; // 0..100（low-poly 中央柔白遮罩）
+  angle?: number; // 0..180（stripes / diamond 角度）
+  size?: number; // 點半徑 / 線寬
+  spacing?: number; // px 間距（dots / stripes / grid / diamond）
+}
 
 export interface BadgeElement {
   id: string;
@@ -38,12 +77,14 @@ export interface BadgeElement {
   borderRadius?: number;
   waveCount?: number;
   waveFill?: boolean;
+  decoId?: ShapeDecoId; // 內建形狀裝飾來源識別（複製元素時清除）
 }
 
 export interface BadgeConfig {
   width: number; // mm
   height: number; // mm
   backgroundImage: string | null;
+  bgPattern?: BgPatternConfig; // 內建樣式背景參數（上傳自訂圖片或移除背景時清除）
   bgOpacity: number; // 0-100
   bgOriginalWidth?: number; // mm
   bgOriginalHeight?: number; // mm

@@ -1,9 +1,16 @@
 import type {
   BadgeConfig,
   BadgeElement,
+  BgPatternConfig,
+  BgTextureId,
+  CornerPos,
+  GlowPos,
+  GradientDir,
   Orientation,
   PageSizeKey,
+  PolyDensity,
   PrintConfig,
+  ShapeDecoId,
   ShapeKind,
   StrokeStyle,
 } from '../types.ts';
@@ -686,6 +693,79 @@ const VALID_ALIGNS = new Set<string>(['left', 'center', 'right', 'justify']);
 const VALID_OVERFLOWS = new Set<string>(['visible', 'hidden', 'shrink', 'wrap']);
 const VALID_SHAPES = new Set<string>(['line', 'rect', 'ellipse', 'triangle', 'wave']);
 const VALID_STROKE_STYLES = new Set<string>(['solid', 'dashed', 'dotted']);
+const VALID_BG_TEXTURE_IDS = new Set<string>([
+  'soft-gradient',
+  'corner-glow',
+  'corner-curves',
+  'low-poly',
+  'dots',
+  'stripes',
+  'grid',
+  'diamond',
+  'paper',
+]);
+const VALID_SHAPE_DECO_IDS = new Set<string>([
+  'top-banner',
+  'left-stripe',
+  'bottom-wave',
+  'inner-frame',
+  'corner-arc',
+  'diag-ribbon',
+]);
+const VALID_GRADIENT_DIRS = new Set<string>(['diag-br', 'right', 'down', 'diag-bl', 'radial']);
+const VALID_CORNERS = new Set<string>(['br', 'bl', 'tr', 'tl']);
+const VALID_GLOW_POS = new Set<string>(['tr-bl', 'tl-br', 'all']);
+const VALID_POLY_DENSITIES = new Set<string>(['low', 'mid', 'high']);
+
+function clampNum(v: unknown, min: number, max: number): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v)
+    ? Math.max(min, Math.min(max, v))
+    : undefined;
+}
+
+function parseBgPattern(raw: unknown): BgPatternConfig | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const p = raw as Record<string, unknown>;
+  if (typeof p.id !== 'string' || !VALID_BG_TEXTURE_IDS.has(p.id)) return undefined;
+  if (typeof p.color1 !== 'string' || !p.color1) return undefined;
+  return {
+    id: p.id as BgTextureId,
+    color1: p.color1,
+    ...(typeof p.color2 === 'string' && p.color2 ? { color2: p.color2 } : {}),
+    ...(typeof p.gradientDir === 'string' && VALID_GRADIENT_DIRS.has(p.gradientDir)
+      ? { gradientDir: p.gradientDir as GradientDir }
+      : {}),
+    ...(typeof p.corner === 'string' && VALID_CORNERS.has(p.corner)
+      ? { corner: p.corner as CornerPos }
+      : {}),
+    ...(clampNum(p.widthPct, 30, 100) !== undefined
+      ? { widthPct: clampNum(p.widthPct, 30, 100) }
+      : {}),
+    ...(clampNum(p.heightPct, 30, 100) !== undefined
+      ? { heightPct: clampNum(p.heightPct, 30, 100) }
+      : {}),
+    ...(clampNum(p.washOpacity, 0, 100) !== undefined
+      ? { washOpacity: clampNum(p.washOpacity, 0, 100) }
+      : {}),
+    ...(typeof p.glowPos === 'string' && VALID_GLOW_POS.has(p.glowPos)
+      ? { glowPos: p.glowPos as GlowPos }
+      : {}),
+    ...(clampNum(p.glowSize, 25, 100) !== undefined
+      ? { glowSize: clampNum(p.glowSize, 25, 100) }
+      : {}),
+    ...(typeof p.polyDensity === 'string' && VALID_POLY_DENSITIES.has(p.polyDensity)
+      ? { polyDensity: p.polyDensity as PolyDensity }
+      : {}),
+    ...(clampNum(p.centerVeil, 0, 100) !== undefined
+      ? { centerVeil: clampNum(p.centerVeil, 0, 100) }
+      : {}),
+    ...(clampNum(p.angle, 0, 180) !== undefined ? { angle: clampNum(p.angle, 0, 180) } : {}),
+    ...(clampNum(p.size, 0.2, 40) !== undefined ? { size: clampNum(p.size, 0.2, 40) } : {}),
+    ...(clampNum(p.spacing, 6, 160) !== undefined
+      ? { spacing: clampNum(p.spacing, 6, 160) }
+      : {}),
+  };
+}
 
 /** 在匯入邊界驗證範本 JSON，失敗時拋出明確錯誤訊息 */
 export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
@@ -770,13 +850,19 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
         ? Math.max(1, Math.min(20, Math.round(el.waveCount)))
         : undefined,
       waveFill: typeof el.waveFill === 'boolean' ? el.waveFill : undefined,
+      decoId:
+        typeof el.decoId === 'string' && VALID_SHAPE_DECO_IDS.has(el.decoId)
+          ? (el.decoId as ShapeDecoId)
+          : undefined,
     };
   });
 
+  const bgPattern = parseBgPattern(bc.bgPattern);
   const badgeConfig: BadgeConfig = {
     width: bc.width,
     height: bc.height,
     backgroundImage: typeof bc.backgroundImage === 'string' ? bc.backgroundImage : null,
+    ...(bgPattern ? { bgPattern } : {}),
     bgOpacity: isFiniteNum(bc.bgOpacity) ? Math.max(0, Math.min(100, bc.bgOpacity)) : 100,
     bgOriginalWidth:
       isFiniteNum(bc.bgOriginalWidth) && bc.bgOriginalWidth > 0 ? bc.bgOriginalWidth : undefined,

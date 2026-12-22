@@ -23,10 +23,16 @@ import {
   ArrowDown,
   ArrowUpToLine,
   ArrowDownToLine,
+  Check,
 } from 'lucide-react';
 import type {
   BadgeConfig,
   BadgeElement,
+  BgPatternConfig,
+  CornerPos,
+  GlowPos,
+  GradientDir,
+  PolyDensity,
   PrintConfig,
   ShapeKind,
   StrokeStyle,
@@ -48,13 +54,87 @@ import {
 import { ensureFontLoaded, loadLocalFontFile, type FontOption } from '../utils/fonts.ts';
 import {
   BG_TEXTURE_PRESETS,
+  DEFAULT_THEME_COLOR,
   SHAPE_DECO_PRESETS,
   buildBackgroundSvg,
   buildShapeDecoElements,
   buildShapeDecoThumbUri,
+  createDefaultBgPattern,
+  defaultLowPolyContrast,
   type BgTexturePreset,
   type ShapeDecoId,
 } from '../utils/presets.ts';
+
+const GRADIENT_DIR_OPTIONS: { value: GradientDir; symbol: string; label: string }[] = [
+  { value: 'diag-br', symbol: '↘', label: '左上至右下' },
+  { value: 'right', symbol: '→', label: '左至右' },
+  { value: 'down', symbol: '↓', label: '上至下' },
+  { value: 'diag-bl', symbol: '↙', label: '右上至左下' },
+  { value: 'radial', symbol: '⊙', label: '放射狀漸層' },
+];
+
+const CORNER_OPTIONS: { value: CornerPos; label: string }[] = [
+  { value: 'br', label: '右下' },
+  { value: 'bl', label: '左下' },
+  { value: 'tr', label: '右上' },
+  { value: 'tl', label: '左上' },
+];
+
+const GLOW_POS_OPTIONS: { value: GlowPos; label: string }[] = [
+  { value: 'tr-bl', label: '右上／左下' },
+  { value: 'tl-br', label: '左上／右下' },
+  { value: 'all', label: '四周柔光' },
+];
+
+const POLY_DENSITY_OPTIONS: { value: PolyDensity; label: string }[] = [
+  { value: 'low', label: '疏 6×4' },
+  { value: 'mid', label: '中 9×6' },
+  { value: 'high', label: '密 12×8' },
+];
+
+const ASPECT_PATTERN_IDS = new Set(['dots', 'stripes', 'grid', 'diamond']);
+
+function PatternSlider({
+  id,
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  unit = '',
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  unit?: string;
+  onChange: (val: number) => void;
+}) {
+  return (
+    <div>
+      <div className="flex items-center justify-between text-xs text-gray-500 mb-1">
+        <label htmlFor={id}>{label}</label>
+        <span className="text-gray-600 font-semibold tabular-nums">
+          {value}
+          {unit}
+        </span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full accent-indigo-600"
+      />
+    </div>
+  );
+}
 
 export type TemplateMsg = { type: 'ok' | 'err'; text: string } | null;
 
@@ -123,68 +203,138 @@ export default function Step2Inspector({
   onAddCustomFont,
   onStepChange,
 }: Props) {
-  const [presetColor, setPresetColor] = useState('#4f46e5');
-  const tempDecoRef = useRef<{ before: BadgeConfig; after: BadgeConfig } | null>(null);
+  const lastPatternEditRef = useRef<{ key: string; at: number; after: BadgeConfig } | null>(null);
   const badgePxWidth = badgeConfig.width * SCALE;
   const badgePxHeight = badgeConfig.height * SCALE;
 
-  // 若期間發生任何其他操作（含 Undo/Redo、編輯元素、更換紋理），結束暫時套用狀態
+  // 若期間發生任何其他操作（含 Undo/Redo），重置滑桿復原合併視窗
   useEffect(() => {
-    if (tempDecoRef.current && badgeConfig !== tempDecoRef.current.after) {
-      tempDecoRef.current = null;
+    if (lastPatternEditRef.current && badgeConfig !== lastPatternEditRef.current.after) {
+      lastPatternEditRef.current = null;
     }
   }, [badgeConfig]);
+
+  const bgThumbs = useMemo(
+    () =>
+      Object.fromEntries(
+        BG_TEXTURE_PRESETS.map((preset) => [
+          preset.id,
+          buildBackgroundSvg(createDefaultBgPattern(preset.id, DEFAULT_THEME_COLOR), 90, 54),
+        ]),
+      ),
+    [],
+  );
+
+  const decoThumbs = useMemo(
+    () =>
+      Object.fromEntries(
+        SHAPE_DECO_PRESETS.map((deco) => [
+          deco.id,
+          buildShapeDecoThumbUri(deco.id, DEFAULT_THEME_COLOR),
+        ]),
+      ),
+    [],
+  );
+
+  const activeDecoIds = useMemo(() => {
+    const ids = new Set<ShapeDecoId>();
+    for (const el of badgeConfig.elements) {
+      if (el.decoId) ids.add(el.decoId);
+    }
+    return ids;
+  }, [badgeConfig.elements]);
 
   const layersDescending = useMemo(
     () => [...badgeConfig.elements].sort((a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0)),
     [badgeConfig.elements],
   );
 
-  const handleApplyTexturePreset = (preset: BgTexturePreset) => {
-    const dataUrl = buildBackgroundSvg(preset.id, presetColor);
+  const commitBadgeSize = (width: number, height: number) => {
+    lastPatternEditRef.current = null;
     onCommitBadgeConfig((prev) => ({
       ...prev,
+      width,
+      height,
+      ...(prev.bgPattern && ASPECT_PATTERN_IDS.has(prev.bgPattern.id)
+        ? { backgroundImage: buildBackgroundSvg(prev.bgPattern, width, height) }
+        : {}),
+    }));
+  };
+
+  const handleApplyTexturePreset = (preset: BgTexturePreset) => {
+    lastPatternEditRef.current = null;
+    const pattern = createDefaultBgPattern(preset.id, DEFAULT_THEME_COLOR);
+    const dataUrl = buildBackgroundSvg(pattern, badgeConfig.width, badgeConfig.height);
+    onCommitBadgeConfig((prev) => ({
+      ...prev,
+      bgPattern: pattern,
       backgroundImage: dataUrl,
-      backgroundMode: preset.mode,
+      backgroundMode: 'stretch',
       backgroundScale: 100,
       backgroundPosition: 'left top',
       backgroundX: 0,
       backgroundY: 0,
       bgOpacity: 100,
-      bgOriginalWidth: preset.tileMm ? preset.tileMm.w : prev.width,
-      bgOriginalHeight: preset.tileMm ? preset.tileMm.h : prev.height,
+      bgOriginalWidth: prev.width,
+      bgOriginalHeight: prev.height,
     }));
-    onSetTemplateMsg({ type: 'ok', text: `已套用背景紋理：${preset.label}` });
+    onSetTemplateMsg({ type: 'ok', text: `已套用背景樣式：${preset.label}` });
   };
 
-  const handleAddShapeDeco = (id: ShapeDecoId) => {
-    const created = buildShapeDecoElements(id, badgeConfig.width, badgeConfig.height, presetColor);
-    const pending = tempDecoRef.current;
-    const isReplacing = pending !== null && badgeConfig === pending.after;
-    let baseSnapshot: BadgeConfig | null = null;
+  const updateBgPattern = (patch: Partial<BgPatternConfig>, coalesceKey?: string) => {
+    const now = Date.now();
+    const last = lastPatternEditRef.current;
+    const canCoalesce =
+      coalesceKey !== undefined &&
+      last !== null &&
+      last.key === coalesceKey &&
+      last.after === badgeConfig &&
+      now - last.at < 500;
     let nextSnapshot: BadgeConfig | null = null;
-
-    // 暫時套用且不自動跳離焦點；若使用者未做其他操作再點選其他裝飾，會自動復原後再套用
     onCommitBadgeConfig(
       (prev) => {
-        baseSnapshot = pending !== null && prev === pending.after ? pending.before : prev;
+        if (!prev.bgPattern) return prev;
+        const nextPattern: BgPatternConfig = { ...prev.bgPattern, ...patch };
         nextSnapshot = {
-          ...baseSnapshot,
-          elements: normalizeZOrder([
-            ...created.map((el) => ({ ...el, zIndex: 0 })),
-            ...baseSnapshot.elements,
-          ]),
+          ...prev,
+          bgPattern: nextPattern,
+          backgroundImage: buildBackgroundSvg(nextPattern, prev.width, prev.height),
         };
         return nextSnapshot;
       },
       undefined,
-      isReplacing,
+      canCoalesce,
     );
-
-    if (baseSnapshot && nextSnapshot) {
-      tempDecoRef.current = { before: baseSnapshot, after: nextSnapshot };
+    if (coalesceKey && nextSnapshot) {
+      lastPatternEditRef.current = { key: coalesceKey, at: now, after: nextSnapshot };
+    } else {
+      lastPatternEditRef.current = null;
     }
-    onSetTemplateMsg({ type: 'ok', text: '已套用形狀裝飾（未做其他操作前可繼續切換替換）' });
+  };
+
+  const handleToggleShapeDeco = (id: ShapeDecoId) => {
+    lastPatternEditRef.current = null;
+    const isActive = activeDecoIds.has(id);
+    if (isActive) {
+      onCommitBadgeConfig((prev) => ({
+        ...prev,
+        elements: normalizeZOrder(prev.elements.filter((el) => el.decoId !== id)),
+      }));
+      return;
+    }
+    const created = buildShapeDecoElements(
+      id,
+      badgeConfig.width,
+      badgeConfig.height,
+      DEFAULT_THEME_COLOR,
+    );
+    onCommitBadgeConfig((prev) => ({
+      ...prev,
+      elements: normalizeZOrder([
+        ...created.map((el) => ({ ...el, zIndex: 0 })),
+        ...prev.elements,
+      ]),
+    }));
   };
 
   const handleLayerAction = (id: string, action: LayerAction) => {
@@ -219,6 +369,7 @@ export default function Step2Inspector({
       onCommitBadgeConfig((prev) => ({
         ...prev,
         backgroundImage: dataUrl,
+        bgPattern: undefined,
         backgroundMode: 'stretch',
         bgOriginalWidth: width / SCALE,
         bgOriginalHeight: height / SCALE,
@@ -324,11 +475,7 @@ export default function Step2Inspector({
                 onChange={(e) => {
                   const preset = BADGE_PRESETS.find((p) => p.label === e.target.value);
                   if (preset) {
-                    onCommitBadgeConfig((prev) => ({
-                      ...prev,
-                      width: preset.width,
-                      height: preset.height,
-                    }));
+                    commitBadgeSize(preset.width, preset.height);
                   }
                 }}
                 className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
@@ -349,7 +496,7 @@ export default function Step2Inspector({
                     min={5}
                     max={500}
                     step={0.1}
-                    onChange={(val) => onCommitBadgeConfig((prev) => ({ ...prev, width: val }))}
+                    onChange={(val) => commitBadgeSize(val, badgeConfig.height)}
                     className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                   />
                 </div>
@@ -361,14 +508,14 @@ export default function Step2Inspector({
                     min={5}
                     max={500}
                     step={0.1}
-                    onChange={(val) => onCommitBadgeConfig((prev) => ({ ...prev, height: val }))}
+                    onChange={(val) => commitBadgeSize(badgeConfig.width, val)}
                     className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                   />
                 </div>
               </div>
             </div>
 
-            {/* 背景圖片 */}
+            {/* 背景圖片與樣式參數 */}
             <div className="pt-2 border-t border-gray-100 space-y-3">
               <span className="block font-semibold text-gray-700 text-sm">背景圖片</span>
               {badgeConfig.backgroundImage ? (
@@ -380,45 +527,415 @@ export default function Step2Inspector({
                       className="w-full h-24 rounded border border-gray-200 bg-white"
                       style={{
                         backgroundImage: `url("${badgeConfig.backgroundImage}")`,
-                        backgroundSize:
-                          badgeConfig.backgroundMode === 'repeat' ? '16px 16px' : 'contain',
+                        backgroundSize: badgeConfig.bgPattern
+                          ? '100% 100%'
+                          : badgeConfig.backgroundMode === 'repeat'
+                            ? '16px 16px'
+                            : 'contain',
                         backgroundRepeat:
-                          badgeConfig.backgroundMode === 'repeat' ? 'repeat' : 'no-repeat',
+                          !badgeConfig.bgPattern && badgeConfig.backgroundMode === 'repeat'
+                            ? 'repeat'
+                            : 'no-repeat',
                         backgroundPosition: 'center center',
                       }}
                     />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onCommitBadgeConfig((prev) => ({ ...prev, backgroundImage: null }))
-                      }
-                      className="text-xs text-red-600 hover:text-red-800 cursor-pointer"
-                    >
-                      移除背景
-                    </button>
+                    <div className="flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          lastPatternEditRef.current = null;
+                          onCommitBadgeConfig((prev) => ({
+                            ...prev,
+                            backgroundImage: null,
+                            bgPattern: undefined,
+                          }));
+                        }}
+                        className="text-xs text-red-600 hover:text-red-800 cursor-pointer"
+                      >
+                        移除背景
+                      </button>
+                      {badgeConfig.bgPattern && (
+                        <span className="text-[11px] text-slate-500">
+                          樣式：
+                          {BG_TEXTURE_PRESETS.find((p) => p.id === badgeConfig.bgPattern?.id)?.label}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="space-y-3 pt-2 border-t border-gray-100">
-                    <div>
-                      <label htmlFor="bg-mode" className="block text-xs text-gray-500 mb-1">
-                        顯示方式
-                      </label>
-                      <select
-                        id="bg-mode"
-                        value={badgeConfig.backgroundMode}
-                        onChange={(e) =>
-                          onCommitBadgeConfig((prev) => ({
-                            ...prev,
-                            backgroundMode: e.target.value as BadgeConfig['backgroundMode'],
-                          }))
-                        }
-                        className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
-                      >
-                        <option value="stretch">符合長寬</option>
-                        <option value="repeat">重複圖片</option>
-                        <option value="custom">自訂大小</option>
-                      </select>
-                    </div>
+                    {badgeConfig.bgPattern ? (() => {
+                      const pat = badgeConfig.bgPattern;
+                      const segCls = (active: boolean) =>
+                        `py-1.5 text-xs rounded-md border cursor-pointer transition-colors ${
+                          active
+                            ? 'border-indigo-500 bg-indigo-50 text-indigo-700 font-semibold'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                        }`;
+                      return (
+                        <div className="space-y-3">
+                          {pat.id === 'soft-gradient' && (
+                            <>
+                              <div>
+                                <span className="block text-xs text-gray-500 mb-1">漸層方向</span>
+                                <div className="grid grid-cols-5 gap-1">
+                                  {GRADIENT_DIR_OPTIONS.map((opt) => (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      title={opt.label}
+                                      aria-label={opt.label}
+                                      aria-pressed={(pat.gradientDir ?? 'diag-br') === opt.value}
+                                      onClick={() => updateBgPattern({ gradientDir: opt.value })}
+                                      className={segCls((pat.gradientDir ?? 'diag-br') === opt.value)}
+                                    >
+                                      {opt.symbol}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <span className="block text-xs text-gray-500 mb-1">
+                                    {pat.gradientDir === 'radial' ? '中心色' : '起始色'}
+                                  </span>
+                                  <ColorPicker
+                                    label={pat.gradientDir === 'radial' ? '中心色' : '起始色'}
+                                    color={pat.color1}
+                                    allowTransparent
+                                    onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
+                                  />
+                                </div>
+                                <div>
+                                  <span className="block text-xs text-gray-500 mb-1">
+                                    {pat.gradientDir === 'radial' ? '外圍色' : '結束色'}
+                                  </span>
+                                  <ColorPicker
+                                    label={pat.gradientDir === 'radial' ? '外圍色' : '結束色'}
+                                    color={pat.color2 ?? '#ffffff'}
+                                    allowTransparent
+                                    onChange={(c) => updateBgPattern({ color2: c }, 'color2')}
+                                  />
+                                </div>
+                              </div>
+                            </>
+                          )}
+
+                          {pat.id === 'corner-glow' && (
+                            <>
+                              <div>
+                                <span className="block text-xs text-gray-500 mb-1">柔光位置</span>
+                                <div className="grid grid-cols-3 gap-1">
+                                  {GLOW_POS_OPTIONS.map((opt) => (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      aria-pressed={(pat.glowPos ?? 'tr-bl') === opt.value}
+                                      onClick={() => updateBgPattern({ glowPos: opt.value })}
+                                      className={segCls((pat.glowPos ?? 'tr-bl') === opt.value)}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <span className="block text-xs text-gray-500 mb-1">柔光色 1</span>
+                                  <ColorPicker
+                                    label="柔光色 1"
+                                    color={pat.color1}
+                                    allowTransparent
+                                    onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
+                                  />
+                                </div>
+                                <div>
+                                  <span className="block text-xs text-gray-500 mb-1">柔光色 2</span>
+                                  <ColorPicker
+                                    label="柔光色 2"
+                                    color={pat.color2 ?? 'transparent'}
+                                    allowTransparent
+                                    onChange={(c) => updateBgPattern({ color2: c }, 'color2')}
+                                  />
+                                </div>
+                              </div>
+                              <PatternSlider
+                                id="pat-glow-size"
+                                label="柔光大小"
+                                value={pat.glowSize ?? 65}
+                                min={25}
+                                max={100}
+                                unit="%"
+                                onChange={(v) => updateBgPattern({ glowSize: v }, 'glowSize')}
+                              />
+                            </>
+                          )}
+
+                          {pat.id === 'corner-curves' && (
+                            <>
+                              <div>
+                                <span className="block text-xs text-gray-500 mb-1">主色</span>
+                                <ColorPicker
+                                  label="曲線主色"
+                                  color={pat.color1}
+                                  onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
+                                />
+                              </div>
+                              <div>
+                                <span className="block text-xs text-gray-500 mb-1">角落位置</span>
+                                <div className="grid grid-cols-4 gap-1">
+                                  {CORNER_OPTIONS.map((opt) => (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      aria-pressed={(pat.corner ?? 'br') === opt.value}
+                                      onClick={() => updateBgPattern({ corner: opt.value })}
+                                      className={segCls((pat.corner ?? 'br') === opt.value)}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <PatternSlider
+                                id="pat-curve-w"
+                                label="寬度限制"
+                                value={pat.widthPct ?? 70}
+                                min={30}
+                                max={100}
+                                unit="%"
+                                onChange={(v) => updateBgPattern({ widthPct: v }, 'widthPct')}
+                              />
+                              <PatternSlider
+                                id="pat-curve-h"
+                                label="高度限制"
+                                value={pat.heightPct ?? 100}
+                                min={30}
+                                max={100}
+                                unit="%"
+                                onChange={(v) => updateBgPattern({ heightPct: v }, 'heightPct')}
+                              />
+                              <PatternSlider
+                                id="pat-curve-wash"
+                                label="底色暈染"
+                                value={pat.washOpacity ?? 100}
+                                min={0}
+                                max={100}
+                                unit="%"
+                                onChange={(v) => updateBgPattern({ washOpacity: v }, 'washOpacity')}
+                              />
+                            </>
+                          )}
+
+                          {pat.id === 'low-poly' && (
+                            <>
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <span className="block text-xs text-gray-500 mb-1">左側主色</span>
+                                  <ColorPicker
+                                    label="左側主色"
+                                    color={pat.color1}
+                                    onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
+                                  />
+                                </div>
+                                <div>
+                                  <div className="flex items-center justify-between mb-1">
+                                    <span className="text-xs text-gray-500">右側對比色</span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateBgPattern({
+                                          color2: defaultLowPolyContrast(pat.color1),
+                                        })
+                                      }
+                                      className="text-[10px] text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                                    >
+                                      自動
+                                    </button>
+                                  </div>
+                                  <ColorPicker
+                                    label="右側對比色"
+                                    color={pat.color2 ?? defaultLowPolyContrast(pat.color1)}
+                                    onChange={(c) => updateBgPattern({ color2: c }, 'color2')}
+                                  />
+                                </div>
+                              </div>
+                              <div>
+                                <span className="block text-xs text-gray-500 mb-1">網格密度</span>
+                                <div className="grid grid-cols-3 gap-1">
+                                  {POLY_DENSITY_OPTIONS.map((opt) => (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      aria-pressed={(pat.polyDensity ?? 'mid') === opt.value}
+                                      onClick={() => updateBgPattern({ polyDensity: opt.value })}
+                                      className={segCls((pat.polyDensity ?? 'mid') === opt.value)}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <PatternSlider
+                                id="pat-poly-veil"
+                                label="中央柔白"
+                                value={pat.centerVeil ?? 45}
+                                min={0}
+                                max={100}
+                                unit="%"
+                                onChange={(v) => updateBgPattern({ centerVeil: v }, 'centerVeil')}
+                              />
+                            </>
+                          )}
+
+                          {(pat.id === 'dots' ||
+                            pat.id === 'stripes' ||
+                            pat.id === 'grid' ||
+                            pat.id === 'diamond') && (
+                            <>
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <span className="block text-xs text-gray-500 mb-1">
+                                    {pat.id === 'dots'
+                                      ? '點色'
+                                      : pat.id === 'stripes'
+                                        ? '條紋色'
+                                        : '線條色'}
+                                  </span>
+                                  <ColorPicker
+                                    label={
+                                      pat.id === 'dots'
+                                        ? '點色'
+                                        : pat.id === 'stripes'
+                                          ? '條紋色'
+                                          : '線條色'
+                                    }
+                                    color={pat.color1}
+                                    allowTransparent
+                                    onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
+                                  />
+                                </div>
+                                <div>
+                                  <span className="block text-xs text-gray-500 mb-1">底色</span>
+                                  <ColorPicker
+                                    label="底色"
+                                    color={pat.color2 ?? '#ffffff'}
+                                    allowTransparent
+                                    onChange={(c) => updateBgPattern({ color2: c }, 'color2')}
+                                  />
+                                </div>
+                              </div>
+                              {(pat.id === 'stripes' || pat.id === 'diamond') && (
+                                <PatternSlider
+                                  id="pat-angle"
+                                  label="角度"
+                                  value={pat.angle ?? (pat.id === 'stripes' ? 45 : 0)}
+                                  min={0}
+                                  max={180}
+                                  unit="°"
+                                  onChange={(v) => updateBgPattern({ angle: v }, 'angle')}
+                                />
+                              )}
+                              <PatternSlider
+                                id="pat-size"
+                                label={
+                                  pat.id === 'dots'
+                                    ? '點大小'
+                                    : pat.id === 'stripes'
+                                      ? '條紋粗細'
+                                      : '線寬'
+                                }
+                                value={
+                                  pat.size ??
+                                  (pat.id === 'dots'
+                                    ? 1.4
+                                    : pat.id === 'stripes'
+                                      ? 4
+                                      : pat.id === 'grid'
+                                        ? 1
+                                        : 1.2)
+                                }
+                                min={pat.id === 'dots' ? 0.6 : pat.id === 'stripes' ? 1 : 0.5}
+                                max={pat.id === 'dots' ? 3.5 : pat.id === 'stripes' ? 20 : 4}
+                                step={pat.id === 'stripes' ? 0.5 : 0.1}
+                                unit="px"
+                                onChange={(v) => updateBgPattern({ size: v }, 'size')}
+                              />
+                              <PatternSlider
+                                id="pat-spacing"
+                                label="間距"
+                                value={
+                                  pat.spacing ??
+                                  (pat.id === 'dots'
+                                    ? 24
+                                    : pat.id === 'stripes'
+                                      ? 16
+                                      : pat.id === 'grid'
+                                        ? 32
+                                        : 40)
+                                }
+                                min={
+                                  pat.id === 'dots'
+                                    ? 10
+                                    : pat.id === 'stripes'
+                                      ? 8
+                                      : pat.id === 'grid'
+                                        ? 12
+                                        : 16
+                                }
+                                max={pat.id === 'dots' ? 64 : pat.id === 'diamond' ? 100 : 80}
+                                unit="px"
+                                onChange={(v) => updateBgPattern({ spacing: v }, 'spacing')}
+                              />
+                            </>
+                          )}
+
+                          {pat.id === 'paper' && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <span className="block text-xs text-gray-500 mb-1">紙底色</span>
+                                <ColorPicker
+                                  label="紙底色"
+                                  color={pat.color1}
+                                  allowTransparent
+                                  onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
+                                />
+                              </div>
+                              <div>
+                                <span className="block text-xs text-gray-500 mb-1">疊色</span>
+                                <ColorPicker
+                                  label="疊色"
+                                  color={pat.color2 ?? 'transparent'}
+                                  allowTransparent
+                                  onChange={(c) => updateBgPattern({ color2: c }, 'color2')}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })() : (
+                      <div>
+                        <label htmlFor="bg-mode" className="block text-xs text-gray-500 mb-1">
+                          顯示方式
+                        </label>
+                        <select
+                          id="bg-mode"
+                          value={badgeConfig.backgroundMode}
+                          onChange={(e) =>
+                            onCommitBadgeConfig((prev) => ({
+                              ...prev,
+                              backgroundMode: e.target.value as BadgeConfig['backgroundMode'],
+                            }))
+                          }
+                          className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
+                        >
+                          <option value="stretch">符合長寬</option>
+                          <option value="repeat">重複圖片</option>
+                          <option value="custom">自訂大小</option>
+                        </select>
+                      </div>
+                    )}
 
                     <div>
                       <label htmlFor="bg-opacity" className="block text-xs text-gray-500 mb-1">
@@ -432,12 +949,32 @@ export default function Step2Inspector({
                           max="100"
                           step="1"
                           value={badgeConfig.bgOpacity ?? 100}
-                          onChange={(e) =>
-                            onCommitBadgeConfig((prev) => ({
-                              ...prev,
-                              bgOpacity: parseInt(e.target.value, 10),
-                            }))
-                          }
+                          onChange={(e) => {
+                            const nextVal = parseInt(e.target.value, 10);
+                            const now = Date.now();
+                            const last = lastPatternEditRef.current;
+                            const canCoalesce =
+                              last !== null &&
+                              last.key === 'bgOpacity' &&
+                              last.after === badgeConfig &&
+                              now - last.at < 500;
+                            let nextSnapshot: BadgeConfig | null = null;
+                            onCommitBadgeConfig(
+                              (prev) => {
+                                nextSnapshot = { ...prev, bgOpacity: nextVal };
+                                return nextSnapshot;
+                              },
+                              undefined,
+                              canCoalesce,
+                            );
+                            if (nextSnapshot) {
+                              lastPatternEditRef.current = {
+                                key: 'bgOpacity',
+                                at: now,
+                                after: nextSnapshot,
+                              };
+                            }
+                          }}
                           className="w-full accent-indigo-600"
                         />
                         <span className="text-xs text-gray-600 font-semibold min-w-[4ch] text-right tabular-nums">
@@ -446,7 +983,7 @@ export default function Step2Inspector({
                       </div>
                     </div>
 
-                    {badgeConfig.backgroundMode !== 'stretch' && (() => {
+                    {!badgeConfig.bgPattern && badgeConfig.backgroundMode !== 'stretch' && (() => {
                       const origWMm = badgeConfig.bgOriginalWidth ?? badgeConfig.width;
                       const origHMm = badgeConfig.bgOriginalHeight ?? badgeConfig.height;
                       const scale = badgeConfig.backgroundScale ?? 100;
@@ -544,80 +1081,110 @@ export default function Step2Inspector({
                 </label>
               )}
 
-              {/* 內建向量背景紋理與可編輯裝飾形狀 */}
+              {/* 內建背景樣式 */}
               <details
                 className="rounded-lg border border-slate-200 bg-slate-50/70"
-                open={badgeConfig.elements.length === 0 && !badgeConfig.backgroundImage}
+                open={Boolean(badgeConfig.bgPattern) || (badgeConfig.elements.length === 0 && !badgeConfig.backgroundImage)}
               >
                 <summary className="px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
-                  內建背景樣式與裝飾庫
+                  內建背景樣式
                 </summary>
-                <div className="px-3 pb-3 pt-1 space-y-3 border-t border-slate-200/70">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500 shrink-0">樣式主題色</span>
-                    <div className="w-32">
-                      <ColorPicker
-                        label="樣式主題色"
-                        color={presetColor}
-                        onChange={setPresetColor}
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="text-[11px] font-medium text-slate-600 mb-1.5">
-                      純紋理／漸層（套用至背景層）
-                    </div>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {BG_TEXTURE_PRESETS.map((preset) => (
+                <div className="px-3 pb-3 pt-2 border-t border-slate-200/70">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {BG_TEXTURE_PRESETS.map((preset) => {
+                      const active = badgeConfig.bgPattern?.id === preset.id;
+                      return (
                         <button
                           key={preset.id}
                           type="button"
+                          aria-pressed={active}
                           onClick={() => handleApplyTexturePreset(preset)}
                           title={preset.label}
                           className="group flex flex-col items-center gap-1 cursor-pointer"
                         >
                           <span
-                            className="w-full h-9 rounded-md border border-slate-200 group-hover:border-indigo-500 transition-colors bg-white block"
+                            className={`w-full h-9 rounded-md border transition-colors bg-white block ${
+                              active
+                                ? 'border-indigo-600 ring-2 ring-indigo-500/40'
+                                : 'border-slate-200 group-hover:border-indigo-400'
+                            }`}
                             style={{
-                              backgroundImage: `url("${buildBackgroundSvg(preset.id, presetColor)}")`,
-                              backgroundSize: preset.mode === 'repeat' ? '16px 16px' : '100% 100%',
+                              backgroundImage: `url("${bgThumbs[preset.id]}")`,
+                              backgroundSize: '100% 100%',
+                              backgroundRepeat: 'no-repeat',
                             }}
                           />
-                          <span className="text-[10px] text-slate-600 leading-tight truncate w-full text-center">
+                          <span
+                            className={`text-[10px] leading-tight truncate w-full text-center ${
+                              active ? 'text-indigo-700 font-semibold' : 'text-slate-600'
+                            }`}
+                          >
                             {preset.label}
                           </span>
                         </button>
-                      ))}
-                    </div>
+                      );
+                    })}
                   </div>
+                </div>
+              </details>
 
-                  <div>
-                    <div className="text-[11px] font-medium text-slate-600 mb-1.5">
-                      幾何裝飾（新增為可編輯形狀）
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {SHAPE_DECO_PRESETS.map((deco) => (
+              {/* 獨立形狀裝飾庫（可多選切換） */}
+              <details
+                className="rounded-lg border border-slate-200 bg-slate-50/70"
+                open={activeDecoIds.size > 0 || badgeConfig.elements.length === 0}
+              >
+                <summary className="px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none flex items-center justify-between">
+                  <span>形狀裝飾庫（可多選）</span>
+                  {activeDecoIds.size > 0 && (
+                    <span className="text-[10px] font-medium text-indigo-600 tabular-nums">
+                      已選 {activeDecoIds.size}
+                    </span>
+                  )}
+                </summary>
+                <div className="px-3 pb-3 pt-2 border-t border-slate-200/70">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {SHAPE_DECO_PRESETS.map((deco) => {
+                      const active = activeDecoIds.has(deco.id);
+                      return (
                         <button
                           key={deco.id}
                           type="button"
-                          onClick={() => handleAddShapeDeco(deco.id)}
-                          title={`新增「${deco.label}」形狀物件`}
+                          aria-pressed={active}
+                          onClick={() => handleToggleShapeDeco(deco.id)}
+                          title={active ? `取消「${deco.label}」` : `加入「${deco.label}」`}
                           className="group flex flex-col items-center gap-1 cursor-pointer"
                         >
-                          <span className="w-full h-9 rounded-md border border-slate-200 group-hover:border-indigo-500 bg-white overflow-hidden block">
+                          <span
+                            className={`relative w-full h-9 rounded-md border bg-white overflow-hidden block transition-colors ${
+                              active
+                                ? 'border-indigo-600 ring-2 ring-indigo-500/40'
+                                : 'border-slate-200 group-hover:border-indigo-400'
+                            }`}
+                          >
                             <img
-                              src={buildShapeDecoThumbUri(deco.id, presetColor)}
+                              src={decoThumbs[deco.id]}
                               alt=""
                               className="w-full h-full object-fill"
                             />
+                            {active && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center shadow-sm"
+                              >
+                                <Check size={10} strokeWidth={3} />
+                              </span>
+                            )}
                           </span>
-                          <span className="text-[10px] text-slate-600 leading-tight truncate w-full text-center">
+                          <span
+                            className={`text-[10px] leading-tight truncate w-full text-center ${
+                              active ? 'text-indigo-700 font-semibold' : 'text-slate-600'
+                            }`}
+                          >
                             {deco.label}
                           </span>
                         </button>
-                      ))}
-                    </div>
+                      );
+                    })}
                   </div>
                 </div>
               </details>
