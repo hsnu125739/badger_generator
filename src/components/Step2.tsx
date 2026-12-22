@@ -27,6 +27,7 @@ import type {
 import type { UpdateStateFn } from '../App.tsx';
 import BadgeSurface from './BadgeSurface.tsx';
 import ElementContent from './ElementContent.tsx';
+import NumberInput from './NumberInput.tsx';
 import Step2Inspector, { readImageFile, type TemplateMsg } from './Step2Inspector.tsx';
 import {
   SCALE,
@@ -57,7 +58,15 @@ interface Props {
 }
 
 const MAX_HISTORY = 50;
-const ZOOM_OPTIONS: ('fit' | number)[] = ['fit', 0.5, 0.75, 1, 1.25, 1.5, 2];
+const ZOOM_PRESETS = [50, 75, 100, 125, 150, 200] as const;
+const DESKTOP_PX_PER_MM = 4.3;
+const MOBILE_PX_PER_MM = 5.9;
+const MOBILE_DENSITY_QUERY = '(pointer: coarse) and (max-width: 767px)';
+
+function getDisplayPxPerMm(): number {
+  if (typeof window === 'undefined') return DESKTOP_PX_PER_MM;
+  return window.matchMedia(MOBILE_DENSITY_QUERY).matches ? MOBILE_PX_PER_MM : DESKTOP_PX_PER_MM;
+}
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -93,6 +102,7 @@ export default function Step2({
   const [previewIdx, setPreviewIdx] = useState(0);
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
   const [fitZoom, setFitZoom] = useState(1);
+  const [displayPxPerMm, setDisplayPxPerMm] = useState(getDisplayPxPerMm);
   const [showGuides, setShowGuides] = useState(true);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [snapGuides, setSnapGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
@@ -167,11 +177,12 @@ export default function Step2({
   const badgePxWidth = badgeConfig.width * SCALE;
   const badgePxHeight = badgeConfig.height * SCALE;
 
-  // 計算自動符合視窗的縮放比例
+  // 計算自動符合視窗的縮放比例（並依裝置更新顯示密度基準）
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
     const updateFit = () => {
+      setDisplayPxPerMm(getDisplayPxPerMm());
       const availW = Math.max(100, el.clientWidth - 64);
       const availH = Math.max(100, el.clientHeight - 64);
       const next = Math.min(availW / badgePxWidth, availH / badgePxHeight, 2);
@@ -180,10 +191,24 @@ export default function Step2({
     updateFit();
     const ro = new ResizeObserver(updateFit);
     ro.observe(el);
-    return () => ro.disconnect();
+    const mql = window.matchMedia(MOBILE_DENSITY_QUERY);
+    const onMediaChange = () => setDisplayPxPerMm(getDisplayPxPerMm());
+    mql.addEventListener('change', onMediaChange);
+    return () => {
+      ro.disconnect();
+      mql.removeEventListener('change', onMediaChange);
+    };
   }, [badgePxWidth, badgePxHeight]);
 
-  const effectiveZoom = zoomMode === 'fit' ? fitZoom : zoomMode;
+  // 僅影響顯示縮放：不更動內部 SCALE = 4 座標系，100% 對應目前裝置的預估實體密度 (px/mm)
+  const displayMultiplier = displayPxPerMm / SCALE;
+  const displayPct =
+    zoomMode === 'fit'
+      ? Math.max(25, Math.min(400, Math.round((fitZoom / displayMultiplier) * 100)))
+      : zoomMode;
+  const effectiveZoom = zoomMode === 'fit' ? fitZoom : (zoomMode / 100) * displayMultiplier;
+  const isPresetZoom =
+    zoomMode !== 'fit' && (ZOOM_PRESETS as readonly number[]).includes(zoomMode);
 
   // 唯一版型更新與復原歷史入口（同步快照 badgeConfig 與 printConfig；replaceLast 用於暫時預覽切換不堆積歷史）
   const commitBadgeConfig = useCallback(
@@ -686,18 +711,36 @@ export default function Step2({
             <select
               id="zoom-select"
               aria-label="畫布縮放"
-              value={zoomMode === 'fit' ? 'fit' : String(zoomMode)}
-              onChange={(e) =>
-                setZoomMode(e.target.value === 'fit' ? 'fit' : Number(e.target.value))
-              }
+              value={zoomMode === 'fit' ? 'fit' : isPresetZoom ? String(zoomMode) : 'custom'}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === 'fit') setZoomMode('fit');
+                else if (v !== 'custom') setZoomMode(Number(v));
+              }}
               className="border border-slate-300 rounded-md px-2 py-1 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
             >
-              {ZOOM_OPTIONS.map((opt) => (
-                <option key={String(opt)} value={String(opt)}>
-                  {opt === 'fit' ? `符合視窗 (${Math.round(fitZoom * 100)}%)` : `${Math.round(opt * 100)}%`}
+              <option value="fit">符合視窗</option>
+              {ZOOM_PRESETS.map((pct) => (
+                <option key={pct} value={String(pct)}>
+                  {pct}%
                 </option>
               ))}
+              {!isPresetZoom && zoomMode !== 'fit' && <option value="custom">自訂</option>}
             </select>
+            <div className="inline-flex items-center border border-slate-300 rounded-md bg-white overflow-hidden focus-within:ring-2 focus-within:ring-indigo-500/30 focus-within:border-indigo-500">
+              <NumberInput
+                id="zoom-custom"
+                aria-label="自訂顯示比例 (%)"
+                min={25}
+                max={400}
+                step={1}
+                decimals={0}
+                value={displayPct}
+                onChange={(val) => setZoomMode(val)}
+                className="w-12 px-1.5 py-1 text-xs text-right tabular-nums bg-transparent focus:outline-none"
+              />
+              <span className="pr-1.5 text-[11px] text-slate-400 select-none">%</span>
+            </div>
             <span className="text-slate-400 hidden sm:inline tabular-nums">
               {badgeConfig.width}×{badgeConfig.height} mm
             </span>
