@@ -24,20 +24,22 @@ export type ShapeDecoId =
 export type GradientDir = 'diag-br' | 'right' | 'down' | 'diag-bl' | 'radial';
 export type CornerPos = 'br' | 'bl' | 'tr' | 'tl';
 export type GlowPos = 'tr-bl' | 'tl-br' | 'all';
-export type PolyDensity = 'low' | 'mid' | 'high';
 
 export interface BgPatternConfig {
   id: BgTextureId;
   color1: string;
   color2?: string;
   gradientDir?: GradientDir;
+  gradientMid?: number; // 0..100（soft-gradient 中間色比例位置）
   corner?: CornerPos;
   widthPct?: number; // 30..100（corner-curves 寬度限制）
   heightPct?: number; // 30..100（corner-curves 高度限制）
   washOpacity?: number; // 0..100（corner-curves 底色暈染）
   glowPos?: GlowPos;
   glowSize?: number; // 25..100
-  polyDensity?: PolyDensity;
+  polyHoriz?: number; // 2..16（low-poly 橫線密度）
+  polyDiag?: number; // 3..24（low-poly 斜線密度）
+  polyRandom?: number; // 0..100（low-poly 隨機度）
   centerVeil?: number; // 0..100（low-poly 中央柔白遮罩）
   angle?: number; // 0..180（stripes / diamond 角度）
   size?: number; // 點半徑 / 線寬

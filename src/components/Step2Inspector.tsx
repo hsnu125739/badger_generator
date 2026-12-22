@@ -32,7 +32,6 @@ import type {
   CornerPos,
   GlowPos,
   GradientDir,
-  PolyDensity,
   PrintConfig,
   ShapeKind,
   StrokeStyle,
@@ -84,12 +83,6 @@ const GLOW_POS_OPTIONS: { value: GlowPos; label: string }[] = [
   { value: 'tr-bl', label: '右上／左下' },
   { value: 'tl-br', label: '左上／右下' },
   { value: 'all', label: '四周柔光' },
-];
-
-const POLY_DENSITY_OPTIONS: { value: PolyDensity; label: string }[] = [
-  { value: 'low', label: '疏 6×4' },
-  { value: 'mid', label: '中 9×6' },
-  { value: 'high', label: '密 12×8' },
 ];
 
 const ASPECT_PATTERN_IDS = new Set(['dots', 'stripes', 'grid', 'diamond']);
@@ -618,6 +611,15 @@ export default function Step2Inspector({
                                   />
                                 </div>
                               </div>
+                              <PatternSlider
+                                id="pat-grad-mid"
+                                label="比例"
+                                value={pat.gradientMid ?? 50}
+                                min={0}
+                                max={100}
+                                unit="%"
+                                onChange={(v) => updateBgPattern({ gradientMid: v }, 'gradientMid')}
+                              />
                             </>
                           )}
 
@@ -760,22 +762,33 @@ export default function Step2Inspector({
                                   />
                                 </div>
                               </div>
-                              <div>
-                                <span className="block text-xs text-gray-500 mb-1">網格密度</span>
-                                <div className="grid grid-cols-3 gap-1">
-                                  {POLY_DENSITY_OPTIONS.map((opt) => (
-                                    <button
-                                      key={opt.value}
-                                      type="button"
-                                      aria-pressed={(pat.polyDensity ?? 'mid') === opt.value}
-                                      onClick={() => updateBgPattern({ polyDensity: opt.value })}
-                                      className={segCls((pat.polyDensity ?? 'mid') === opt.value)}
-                                    >
-                                      {opt.label}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
+                              <PatternSlider
+                                id="pat-poly-horiz"
+                                label="橫線密度"
+                                value={pat.polyHoriz ?? 6}
+                                min={2}
+                                max={16}
+                                unit=" 排"
+                                onChange={(v) => updateBgPattern({ polyHoriz: v }, 'polyHoriz')}
+                              />
+                              <PatternSlider
+                                id="pat-poly-diag"
+                                label="斜線密度"
+                                value={pat.polyDiag ?? 9}
+                                min={3}
+                                max={24}
+                                unit=" 欄"
+                                onChange={(v) => updateBgPattern({ polyDiag: v }, 'polyDiag')}
+                              />
+                              <PatternSlider
+                                id="pat-poly-rand"
+                                label="隨機度"
+                                value={pat.polyRandom ?? 45}
+                                min={0}
+                                max={100}
+                                unit="%"
+                                onChange={(v) => updateBgPattern({ polyRandom: v }, 'polyRandom')}
+                              />
                               <PatternSlider
                                 id="pat-poly-veil"
                                 label="中央柔白"

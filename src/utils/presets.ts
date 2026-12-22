@@ -5,7 +5,6 @@ import type {
   BgTextureId,
   CornerPos,
   GradientDir,
-  PolyDensity,
   ShapeDecoId,
   ShapeKind,
   StrokeStyle,
@@ -17,6 +16,7 @@ import {
   buildWavePath,
   createBadgeElement,
   hslToRgb,
+  normalizeHex,
   normalizeZOrder,
   parseColor,
 } from './badge.ts';
@@ -37,6 +37,11 @@ function colorWithAlpha(color: string, alpha: number): string {
 }
 
 function toHexAndAlpha(color: string): { hex: string; alpha: number } {
+  const norm = color.startsWith('#') ? normalizeHex(color) : null;
+  if (norm) {
+    const alpha = norm.length === 9 ? parseInt(norm.slice(7, 9), 16) / 255 : 1;
+    return { hex: norm.slice(0, 7), alpha: Number(alpha.toFixed(3)) };
+  }
   const { h, s, l, a } = parseColor(color);
   const [r, g, b] = hslToRgb(h, s, l);
   const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
@@ -93,6 +98,7 @@ export function createDefaultBgPattern(
         color1: colorWithAlpha(themeColor, 0.22),
         color2: '#ffffff',
         gradientDir: 'diag-br',
+        gradientMid: 50,
       };
     case 'corner-glow':
       return {
@@ -116,7 +122,9 @@ export function createDefaultBgPattern(
         id,
         color1: themeColor,
         color2: defaultLowPolyContrast(themeColor),
-        polyDensity: 'mid',
+        polyHoriz: 6,
+        polyDiag: 9,
+        polyRandom: 45,
         centerVeil: 45,
       };
     case 'dots':
@@ -176,12 +184,6 @@ const GRADIENT_COORDS: Record<Exclude<GradientDir, 'radial'>, [number, number, n
   'diag-bl': [1, 0, 0, 1],
 };
 
-const POLY_DENSITY_GRID: Record<PolyDensity, [number, number]> = {
-  low: [6, 4],
-  mid: [9, 6],
-  high: [12, 8],
-};
-
 // 原始曲線寬度橫跨 x:[98..360] (262)，正規化至 [0..360] 以確保寬高限制百分比精準
 const nx = (x: number) => (((x - 98) * 360) / 262).toFixed(1);
 
@@ -202,8 +204,8 @@ function buildCornerCurvesSvg(pattern: BgPatternConfig): string {
   const curveScale = `translate(360 216) scale(${(widthPct / 100).toFixed(3)} ${(heightPct / 100).toFixed(3)}) translate(-360 -216)`;
 
   const ribbons = `
-    <path d="M${nx(188)} 216 C${nx(252)} 146, ${nx(290)} 78, ${nx(342)} 0 L360 0 L360 216 Z" fill="url(#r1)"/>
-    <path d="M${nx(236)} 216 C${nx(288)} 156, ${nx(318)} 92, ${nx(354)} 0 L360 0 L360 216 Z" fill="url(#r2)"/>
+    <path d="M${nx(188)} 216 C${nx(252)} 146, ${nx(296)} 72, 360 0 L360 216 Z" fill="url(#r1)"/>
+    <path d="M${nx(236)} 216 C${nx(288)} 156, ${nx(324)} 88, 360 12 L360 216 Z" fill="url(#r2)"/>
     <path d="M${nx(276)} 216 C${nx(318)} 164, ${nx(344)} 108, 360 36 L360 216 Z" fill="#ffffff" fill-opacity="0.22"/>
     <path d="M${nx(98)} 216 C${nx(178)} 160, ${nx(276)} 176, 360 118 L360 216 Z" fill="url(#r3)"/>
     <path d="M${nx(138)} 216 C${nx(214)} 176, ${nx(296)} 164, 360 134 L360 164 C${nx(290)} 190, ${nx(218)} 198, ${nx(182)} 216 Z" fill="url(#r4)"/>
@@ -243,66 +245,84 @@ function buildCornerCurvesSvg(pattern: BgPatternConfig): string {
   </svg>`);
 }
 
-/** 低多邊形（Low Poly）對比色漸層背景（支援左右自訂雙色、密度與中央柔白遮罩） */
+/** 低多邊形（Low Poly）背景：橫線＋雙斜線三角格網（無垂直線），搭配四角 ±15° 色相漸層與中心機率隨機填色 */
 function buildLowPolySvg(pattern: BgPatternConfig): string {
-  const p1 = parseColor(pattern.color1);
-  const p2 = parseColor(pattern.color2 ?? defaultLowPolyContrast(pattern.color1));
-  const c1 = hslToRgb(p1.h, p1.s, Math.max(38, Math.min(72, p1.l)));
-  const c2 = hslToRgb(p2.h, p2.s, Math.max(42, Math.min(76, p2.l)));
+  const pA = parseColor(pattern.color1);
+  const pB = parseColor(pattern.color2 ?? defaultLowPolyContrast(pattern.color1));
+  const wrapHue = (h: number) => ((h % 360) + 360) % 360;
+  const satA = pA.s;
+  const lightA = Math.max(38, Math.min(72, pA.l));
+  const satB = pB.s;
+  const lightB = Math.max(42, Math.min(76, pB.l));
+
+  // 四角顏色：左下 A、左上 A'(色相-15°)、右下 B、右上 B'(色相+15°)
+  const cBL = hslToRgb(pA.h, satA, lightA);
+  const cTL = hslToRgb(wrapHue(pA.h - 15), satA, lightA);
+  const cBR = hslToRgb(pB.h, satB, lightB);
+  const cTR = hslToRgb(wrapHue(pB.h + 15), satB, lightB);
+
+  const hRows = Math.max(2, Math.min(16, Math.round(pattern.polyHoriz ?? 6)));
+  const dCols = Math.max(3, Math.min(24, Math.round(pattern.polyDiag ?? 9)));
+  const rand = Math.max(0, Math.min(100, pattern.polyRandom ?? 45)) / 100;
   const veil = Math.max(0, Math.min(100, pattern.centerVeil ?? 45)) / 100;
-  const [cols, rows] = POLY_DENSITY_GRID[pattern.polyDensity ?? 'mid'];
 
   const w = 360;
   const ht = 216;
-  const cw = w / cols;
-  const ch = ht / rows;
-  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  const dy = ht / hRows;
+  const dx = w / dCols;
+  const clampByte = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  const hash01 = (seed: number) => Math.abs(Math.sin(seed * 12.9898 + 78.233) * 43758.5453) % 1;
+  const lerpRgb = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ];
 
   const facetColor = (cx: number, cy: number, idx: number): string => {
-    const nxPos = cx / w;
-    const nyPos = cy / ht;
-    const t = Math.max(0, Math.min(1, nxPos * 0.78 + (1 - nyPos) * 0.22));
-    // 由左色經中央柔白過渡到右色，避免 RGB 線性混色灰濁並兼顧中央文字可讀性
-    const edgeWeight = Math.min(1, Math.abs(t - 0.5) * 2.15);
-    const base = t < 0.5 ? c1 : c2;
-    const centerBell = Math.exp(-(((nxPos - 0.5) ** 2) / 0.18 + ((nyPos - 0.48) ** 2) / 0.28));
-    const mixFloor = 1 - veil * 0.86;
-    const baseEdge = edgeWeight * 0.92 + (1 - edgeWeight) * mixFloor * 0.55;
-    const strength = Math.max(0.08, baseEdge * (1 - centerBell * veil));
-    const hash = Math.abs(Math.sin(idx * 12.9898 + 78.233) * 43758.5453) % 1;
-    const facetBoost = 0.78 + hash * 0.34;
-    const finalMix = Math.min(1, strength * facetBoost);
+    const nxPos = Math.max(0, Math.min(1, cx / w));
+    const nyPos = Math.max(0, Math.min(1, cy / ht));
+    const u1 = hash01(idx + 1.37);
+    const u2 = hash01(idx * 1.91 + 41.7);
 
-    const mix = (chVal: number) => clamp(255 - (255 - chVal) * finalMix);
-    return `#${[mix(base[0]), mix(base[1]), mix(base[2])]
+    // 隨機度控制取樣座標在質心周圍的偏移（0%=質心標準色，100%=可取到約 ±1.2 格鄰近區塊色）
+    const sampleU = Math.max(0, Math.min(1, nxPos + (u1 - 0.5) * 2.4 * (dx / w) * rand));
+    const sampleV = Math.max(0, Math.min(1, nyPos + (u2 - 0.5) * 2.4 * (dy / ht) * rand));
+
+    // 四角漸層：上下雙側各自垂直內插，水平以純白為中軸收斂（藍往中純粹淡化，不往黃或灰濁偏移）
+    const edge = Math.abs(sampleU - 0.5) * 2;
+    const p = 0.55 + veil * 1.65;
+    const weight = Math.pow(edge, p);
+    const sideCol = sampleU < 0.5 ? lerpRgb(cTL, cBL, sampleV) : lerpRgb(cTR, cBR, sampleV);
+
+    const toWhite = (chVal: number) => clampByte(255 - (255 - chVal) * weight);
+    return `#${[toWhite(sideCol[0]), toWhite(sideCol[1]), toWhite(sideCol[2])]
       .map((v) => v.toString(16).padStart(2, '0'))
       .join('')}`;
   };
 
   const pts: string[] = [];
   let idx = 0;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const x0 = c * cw;
-      const y0 = r * ch;
-      const x1 = x0 + cw;
-      const y1 = y0 + ch;
-      const flip = (r + c) % 2 === 0;
-      const tris: [[number, number], [number, number], [number, number]][] = flip
+  for (let r = 0; r < hRows; r++) {
+    const y0 = r * dy;
+    const y1 = (r + 1) * dy;
+    const even = r % 2 === 0;
+    for (let c = -1; c <= dCols; c++) {
+      const x = c * dx;
+      const tris: [[number, number], [number, number], [number, number]][] = even
         ? [
-            [[x0, y0], [x1, y0], [x0, y1]],
-            [[x1, y0], [x1, y1], [x0, y1]],
+            [[x, y0], [x + dx, y0], [x + dx / 2, y1]],
+            [[x + dx / 2, y1], [x + dx, y0], [x + dx * 1.5, y1]],
           ]
         : [
-            [[x0, y0], [x1, y0], [x1, y1]],
-            [[x0, y0], [x1, y1], [x0, y1]],
+            [[x, y1], [x + dx / 2, y0], [x + dx, y1]],
+            [[x + dx / 2, y0], [x + dx * 1.5, y0], [x + dx, y1]],
           ];
       for (const [pt1, pt2, pt3] of tris) {
         const cx = (pt1[0] + pt2[0] + pt3[0]) / 3;
         const cy = (pt1[1] + pt2[1] + pt3[1]) / 3;
         const fill = facetColor(cx, cy, idx++);
         pts.push(
-          `<polygon points="${pt1[0].toFixed(1)},${pt1[1].toFixed(1)} ${pt2[0].toFixed(1)},${pt2[1].toFixed(1)} ${pt3[0].toFixed(1)},${pt3[1].toFixed(1)}" fill="${fill}" stroke="${fill}" stroke-width="0.8"/>`,
+          `<polygon points="${pt1[0].toFixed(1)},${pt1[1].toFixed(1)} ${pt2[0].toFixed(1)},${pt2[1].toFixed(1)} ${pt3[0].toFixed(1)},${pt3[1].toFixed(1)}" fill="${fill}" stroke="${fill}" stroke-width="0.6"/>`,
         );
       }
     }
@@ -324,12 +344,29 @@ export function buildBackgroundSvg(
   switch (pattern.id) {
     case 'soft-gradient': {
       const dir = pattern.gradientDir ?? 'diag-br';
+      const midPct = Math.max(0, Math.min(100, pattern.gradientMid ?? 50));
+      const hexRgb = (hex: string) => [
+        parseInt(hex.slice(1, 3), 16),
+        parseInt(hex.slice(3, 5), 16),
+        parseInt(hex.slice(5, 7), 16),
+      ];
+      const rgb1 = hexRgb(c1.hex);
+      const rgb2 = hexRgb(c2.hex);
+      const aSum = c1.alpha + c2.alpha;
+      const midAlpha = Number((aSum / 2).toFixed(3));
+      const midHex =
+        aSum <= 0
+          ? '#000000'
+          : `#${[0, 1, 2]
+              .map((i) => Math.round((rgb1[i] * c1.alpha + rgb2[i] * c2.alpha) / aSum).toString(16).padStart(2, '0'))
+              .join('')}`;
+      const stops = `<stop offset="0%" stop-color="${c1.hex}" stop-opacity="${c1.alpha}"/><stop offset="${midPct}%" stop-color="${midHex}" stop-opacity="${midAlpha}"/><stop offset="100%" stop-color="${c2.hex}" stop-opacity="${c2.alpha}"/>`;
       const gradDef =
         dir === 'radial'
-          ? `<radialGradient id="g" cx="0.5" cy="0.5" r="0.72"><stop offset="0%" stop-color="${c1.hex}" stop-opacity="${c1.alpha}"/><stop offset="100%" stop-color="${c2.hex}" stop-opacity="${c2.alpha}"/></radialGradient>`
+          ? `<radialGradient id="g" cx="0.5" cy="0.5" r="0.72">${stops}</radialGradient>`
           : (() => {
               const [x1, y1, x2, y2] = GRADIENT_COORDS[dir];
-              return `<linearGradient id="g" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"><stop offset="0%" stop-color="${c1.hex}" stop-opacity="${c1.alpha}"/><stop offset="100%" stop-color="${c2.hex}" stop-opacity="${c2.alpha}"/></linearGradient>`;
+              return `<linearGradient id="g" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}">${stops}</linearGradient>`;
             })();
       return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><defs>${gradDef}</defs><rect width="360" height="216" fill="url(#g)"/></svg>`);
     }

@@ -8,7 +8,6 @@ import type {
   GradientDir,
   Orientation,
   PageSizeKey,
-  PolyDensity,
   PrintConfig,
   ShapeDecoId,
   ShapeKind,
@@ -715,7 +714,6 @@ const VALID_SHAPE_DECO_IDS = new Set<string>([
 const VALID_GRADIENT_DIRS = new Set<string>(['diag-br', 'right', 'down', 'diag-bl', 'radial']);
 const VALID_CORNERS = new Set<string>(['br', 'bl', 'tr', 'tl']);
 const VALID_GLOW_POS = new Set<string>(['tr-bl', 'tl-br', 'all']);
-const VALID_POLY_DENSITIES = new Set<string>(['low', 'mid', 'high']);
 
 function clampNum(v: unknown, min: number, max: number): number | undefined {
   return typeof v === 'number' && Number.isFinite(v)
@@ -735,6 +733,9 @@ function parseBgPattern(raw: unknown): BgPatternConfig | undefined {
     ...(typeof p.gradientDir === 'string' && VALID_GRADIENT_DIRS.has(p.gradientDir)
       ? { gradientDir: p.gradientDir as GradientDir }
       : {}),
+    ...(clampNum(p.gradientMid, 0, 100) !== undefined
+      ? { gradientMid: clampNum(p.gradientMid, 0, 100) }
+      : {}),
     ...(typeof p.corner === 'string' && VALID_CORNERS.has(p.corner)
       ? { corner: p.corner as CornerPos }
       : {}),
@@ -753,8 +754,14 @@ function parseBgPattern(raw: unknown): BgPatternConfig | undefined {
     ...(clampNum(p.glowSize, 25, 100) !== undefined
       ? { glowSize: clampNum(p.glowSize, 25, 100) }
       : {}),
-    ...(typeof p.polyDensity === 'string' && VALID_POLY_DENSITIES.has(p.polyDensity)
-      ? { polyDensity: p.polyDensity as PolyDensity }
+    ...(clampNum(p.polyHoriz, 2, 16) !== undefined
+      ? { polyHoriz: Math.round(clampNum(p.polyHoriz, 2, 16)!) }
+      : {}),
+    ...(clampNum(p.polyDiag, 3, 24) !== undefined
+      ? { polyDiag: Math.round(clampNum(p.polyDiag, 3, 24)!) }
+      : {}),
+    ...(clampNum(p.polyRandom, 0, 100) !== undefined
+      ? { polyRandom: clampNum(p.polyRandom, 0, 100) }
       : {}),
     ...(clampNum(p.centerVeil, 0, 100) !== undefined
       ? { centerVeil: clampNum(p.centerVeil, 0, 100) }

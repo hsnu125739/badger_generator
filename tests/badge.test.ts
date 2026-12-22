@@ -453,10 +453,14 @@ describe('presets and starter templates', () => {
         color1: '#4f46e5',
         color2: 'transparent',
         gradientDir: 'radial',
+        gradientMid: 30,
       }),
     );
     assert.ok(radial.includes('<radialGradient id="g"'));
+    assert.ok(radial.includes('<stop offset="30%" stop-color="#4f46e5" stop-opacity="0.5"/>'));
     assert.ok(radial.includes('stop-opacity="0"'));
+
+    assert.equal(createDefaultBgPattern('soft-gradient').gradientMid, 50);
 
     const curves = decodeSvg(
       buildBackgroundSvg({
@@ -471,6 +475,7 @@ describe('presets and starter templates', () => {
     assert.ok(curves.includes('translate(360 216) scale(0.700 0.800) translate(-360 -216)'));
     assert.ok(curves.includes('translate(360 216) scale(-1 -1)'));
     assert.ok(curves.includes('fill-opacity="0.25"'));
+    assert.equal(curves.includes('L360 0'), false);
 
     const stripes = decodeSvg(
       buildBackgroundSvg(
@@ -491,6 +496,43 @@ describe('presets and starter templates', () => {
     );
     assert.ok(diamond.includes('viewBox="0 0 360 216"'));
     assert.ok(diamond.includes('patternTransform="rotate(60)"'));
+
+    // low-poly：無垂直邊、決定性輸出與預設參數
+    const lpDefault = createDefaultBgPattern('low-poly', '#0ea5e9');
+    assert.equal(lpDefault.polyHoriz, 6);
+    assert.equal(lpDefault.polyDiag, 9);
+    assert.equal(lpDefault.polyRandom, 45);
+    assert.equal(lpDefault.centerVeil, 45);
+    const lpSvg = decodeSvg(buildBackgroundSvg(lpDefault));
+    assert.equal(lpSvg, decodeSvg(buildBackgroundSvg(lpDefault)));
+    const polys = [...lpSvg.matchAll(/points="([^"]+)"/g)].map((m) =>
+      m[1].split(' ').map((pair) => pair.split(',').map(Number)),
+    );
+    assert.ok(polys.length > 0);
+    for (const [a, b, c] of polys) {
+      for (const [p1, p2] of [[a, b], [b, c], [c, a]]) {
+        assert.notEqual(
+          p1[0] === p2[0] && p1[1] !== p2[1],
+          true,
+          `unexpected vertical edge: ${JSON.stringify([p1, p2])}`,
+        );
+      }
+    }
+    const lpDiffRand = decodeSvg(buildBackgroundSvg({ ...lpDefault, polyRandom: 0 }));
+    assert.notEqual(lpSvg, lpDiffRand);
+
+    // rand=0 時，左側（cx < 160）三角形必須保持藍色系（B >= R），不往黃色偏移
+    const leftPolys = [...lpDiffRand.matchAll(/points="([^"]+)" fill="#([0-9a-f]{6})"/g)];
+    assert.ok(leftPolys.length > 0);
+    for (const m of leftPolys) {
+      const pts = m[1].split(' ').map((pair) => pair.split(',').map(Number));
+      const cx = (pts[0][0] + pts[1][0] + pts[2][0]) / 3;
+      if (cx > 0 && cx < 160) {
+        const r = parseInt(m[2].slice(0, 2), 16);
+        const b = parseInt(m[2].slice(4, 6), 16);
+        assert.ok(b >= r, `left facet drifted warm at cx=${cx}: #${m[2]}`);
+      }
+    }
   });
 
   it('所有幾何裝飾皆為可編輯的 shape 元素、具 decoId 與合法縮圖 URI', () => {
@@ -516,11 +558,15 @@ describe('presets and starter templates', () => {
         bgPattern: {
           id: 'corner-curves',
           color1: '#4f46e5',
+          gradientMid: 120, // 夾至 100
           corner: 'bl',
           widthPct: 150, // 夾至 100
           heightPct: 10, // 夾至 30
           washOpacity: 55,
           angle: 200, // 夾至 180
+          polyHoriz: 99, // 夾至 16
+          polyDiag: 1, // 夾至 3
+          polyRandom: -5, // 夾至 0
         },
         elements: [
           {
@@ -549,11 +595,15 @@ describe('presets and starter templates', () => {
     assert.deepEqual(parsed.badgeConfig.bgPattern, {
       id: 'corner-curves',
       color1: '#4f46e5',
+      gradientMid: 100,
       corner: 'bl',
       widthPct: 100,
       heightPct: 30,
       washOpacity: 55,
       angle: 180,
+      polyHoriz: 16,
+      polyDiag: 3,
+      polyRandom: 0,
     });
     assert.equal(parsed.badgeConfig.elements[0].decoId, 'top-banner');
     assert.equal(parsed.badgeConfig.elements[1].decoId, undefined);
