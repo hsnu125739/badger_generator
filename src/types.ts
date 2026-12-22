@@ -76,6 +76,7 @@ export interface AppState {
   excelData: Record<string, string>[];
   selectedRowIndices: number[];
   columns: string[];
+  excludedColumns: string[];
   badgeConfig: BadgeConfig;
   printConfig: PrintConfig;
 }

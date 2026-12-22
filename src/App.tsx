@@ -59,6 +59,7 @@ export default function App() {
     excelData: [],
     selectedRowIndices: [],
     columns: [],
+    excludedColumns: [],
     badgeConfig: initial.badgeConfig,
     printConfig: initial.printConfig,
   });

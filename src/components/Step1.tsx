@@ -11,6 +11,8 @@ import {
   Sparkles,
   RefreshCw,
   X,
+  Check,
+  Heading,
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
@@ -79,12 +81,11 @@ function TemplateThumb({
   );
 }
 
-function readWorkbookSheet(
+function readWorkbookRawRows(
   xlsx: typeof XLSXType,
   wb: XLSXType.WorkBook,
   sheetName: string,
-  hasHeader: boolean,
-): { columns: string[]; excelData: Record<string, string>[] } {
+): string[][] {
   const ws = wb.Sheets[sheetName];
   if (!ws) {
     throw new Error(`找不到工作表「${sheetName}」`);
@@ -94,13 +95,21 @@ function readWorkbookSheet(
     raw: false,
     defval: '',
   });
-  return parseSheetRows(rawRows, hasHeader);
+  const nonEmpty = rawRows
+    .map((row) => (Array.isArray(row) ? row.map((cell) => (cell == null ? '' : String(cell))) : []))
+    .filter((row) => row.some((cell) => cell.trim() !== ''));
+  if (nonEmpty.length === 0) {
+    throw new Error('工作表沒有有效資料');
+  }
+  return nonEmpty;
 }
 
 export default function Step1({ state, updateState }: Props) {
   const hasExistingDesign =
     state.badgeConfig.elements.length > 0 || state.badgeConfig.backgroundImage !== null;
   const [hasHeader, setHasHeader] = useState(true);
+  const [headerRowIndex, setHeaderRowIndex] = useState<number | null>(0);
+  const [sheetRows, setSheetRows] = useState<string[][]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<TemplateSelection>(
     hasExistingDesign ? 'saved' : 'blank',
   );
@@ -113,10 +122,46 @@ export default function Step1({ state, updateState }: Props) {
   const [workbook, setWorkbook] = useState<XLSXType.WorkBook | null>(null);
   const [selectedSheet, setSelectedSheet] = useState<string>('');
   const [scrollState, setScrollState] = useState({ left: false, right: false });
+  const [colToast, setColToast] = useState<string | null>(null);
 
   const xlsxRef = useRef<typeof XLSXType | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const templateRowRef = useRef<HTMLDivElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const showColToast = (msg: string) => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    setColToast(msg);
+    toastTimerRef.current = window.setTimeout(() => {
+      setColToast(null);
+      toastTimerRef.current = null;
+    }, 2200);
+  };
+
+  const excludedSet = useMemo(
+    () => new Set(state.excludedColumns),
+    [state.excludedColumns],
+  );
+  const activeColumns = useMemo(
+    () => state.columns.filter((col) => !excludedSet.has(col)),
+    [state.columns, excludedSet],
+  );
+
+  const toggleColumn = (col: string) => {
+    const isExcluded = excludedSet.has(col);
+    updateState((prev) => ({
+      excludedColumns: isExcluded
+        ? prev.excludedColumns.filter((c) => c !== col)
+        : [...prev.excludedColumns, col],
+    }));
+    showColToast(isExcluded ? `已加入「${col}」欄位` : `已移除「${col}」欄位`);
+  };
 
   const hasData = state.excelData.length > 0;
 
@@ -151,22 +196,71 @@ export default function Step1({ state, updateState }: Props) {
     templateRowRef.current?.scrollBy({ left: dir * 280, behavior: 'smooth' });
   };
 
+  const applySheetWithHeader = (
+    rows: string[][],
+    nextHeaderIdx: number | null,
+    preserveSelection: boolean,
+  ) => {
+    const prevHeaderIdx = headerRowIndex;
+    const { columns, excelData } = parseSheetRows(
+      rows,
+      nextHeaderIdx !== null,
+      nextHeaderIdx ?? 0,
+    );
+    if (nextHeaderIdx !== null && excelData.length === 0) {
+      setError('此工作表只有標題列，沒有有效資料列（若無標題列請取消勾選「包含標題列」）。');
+    }
+
+    let nextSelected: number[];
+    if (preserveSelection) {
+      const oldDataRowIndices = rows.map((_, i) => i).filter((i) => i !== prevHeaderIdx);
+      const selectedSheetRows = new Set(
+        state.selectedRowIndices
+          .map((dIdx) => oldDataRowIndices[dIdx])
+          .filter((v): v is number => v !== undefined),
+      );
+      const newDataRowIndices = rows.map((_, i) => i).filter((i) => i !== nextHeaderIdx);
+      nextSelected = newDataRowIndices
+        .map((sIdx, dIdx) =>
+          selectedSheetRows.has(sIdx) || sIdx === prevHeaderIdx ? dIdx : -1,
+        )
+        .filter((v) => v >= 0);
+    } else {
+      nextSelected = excelData.map((_, i) => i);
+    }
+
+    setHeaderRowIndex(nextHeaderIdx);
+    setHasHeader(nextHeaderIdx !== null);
+    setSearchQuery('');
+    updateState({
+      columns,
+      excludedColumns: [],
+      excelData,
+      selectedRowIndices: nextSelected,
+    });
+  };
+
   const applyParsedSheet = (
     xlsx: typeof XLSXType,
     wb: XLSXType.WorkBook,
     sheetName: string,
     headerFlag: boolean,
   ) => {
-    const { columns, excelData } = readWorkbookSheet(xlsx, wb, sheetName, headerFlag);
-    if (headerFlag && excelData.length === 0) {
-      setError('此工作表只有標題列，沒有有效資料列（若無標題列請取消勾選「第一列為標題列」）。');
-    }
-    setSearchQuery('');
-    updateState({
-      columns,
-      excelData,
-      selectedRowIndices: excelData.map((_, i) => i),
-    });
+    const rows = readWorkbookRawRows(xlsx, wb, sheetName);
+    setSheetRows(rows);
+    applySheetWithHeader(rows, headerFlag ? 0 : null, false);
+  };
+
+  const handleSetHeaderRow = (dataIdx: number) => {
+    if (sheetRows.length === 0) return;
+    const dataToSheetIdx = sheetRows
+      .map((_, i) => i)
+      .filter((i) => i !== headerRowIndex);
+    const targetSheetIdx = dataToSheetIdx[dataIdx];
+    if (targetSheetIdx === undefined) return;
+    setError(null);
+    applySheetWithHeader(sheetRows, targetSheetIdx, true);
+    showColToast(`已將第 ${targetSheetIdx + 1} 列設為標題列（可自行取消勾選其他列）`);
   };
 
   const processFile = async (file: File) => {
@@ -234,9 +328,12 @@ export default function Step1({ state, updateState }: Props) {
     setFileName(null);
     setWorkbook(null);
     setSelectedSheet('');
+    setSheetRows([]);
+    setHeaderRowIndex(hasHeader ? 0 : null);
     setSearchQuery('');
     updateState({
       columns: [],
+      excludedColumns: [],
       excelData: [],
       selectedRowIndices: [],
     });
@@ -248,11 +345,12 @@ export default function Step1({ state, updateState }: Props) {
     setSelectedSheet('');
     setFileName('範例名單（6 筆）');
     setSearchQuery('');
-    updateState({
-      columns: SAMPLE_COLUMNS,
-      excelData: SAMPLE_ROWS,
-      selectedRowIndices: SAMPLE_ROWS.map((_, i) => i),
-    });
+    const rows = [
+      SAMPLE_COLUMNS,
+      ...SAMPLE_ROWS.map((r) => SAMPLE_COLUMNS.map((c) => r[c] ?? '')),
+    ];
+    setSheetRows(rows);
+    applySheetWithHeader(rows, 0, false);
   };
 
   const handleSheetChange = (sheetName: string) => {
@@ -268,10 +366,13 @@ export default function Step1({ state, updateState }: Props) {
 
   const handleHeaderToggle = (checked: boolean) => {
     setHasHeader(checked);
-    if (!workbook || !selectedSheet || !xlsxRef.current) return;
+    if (sheetRows.length === 0) {
+      setHeaderRowIndex(checked ? 0 : null);
+      return;
+    }
     setError(null);
     try {
-      applyParsedSheet(xlsxRef.current, workbook, selectedSheet, checked);
+      applySheetWithHeader(sheetRows, checked ? 0 : null, true);
     } catch (err) {
       setError(err instanceof Error ? err.message : '重新解析標題列時發生錯誤');
     }
@@ -288,9 +389,9 @@ export default function Step1({ state, updateState }: Props) {
     const mapped = state.excelData.map((row, idx) => ({ row, idx }));
     if (!q) return mapped;
     return mapped.filter(({ row }) =>
-      state.columns.some((col) => (row[col] ?? '').toLowerCase().includes(q)),
+      activeColumns.some((col) => (row[col] ?? '').toLowerCase().includes(q)),
     );
-  }, [state.excelData, state.columns, searchQuery]);
+  }, [state.excelData, activeColumns, searchQuery]);
 
   const visibleRows = filteredRows.slice(0, PREVIEW_LIMIT);
   const allFilteredSelected =
@@ -321,7 +422,7 @@ export default function Step1({ state, updateState }: Props) {
 
   const missingColumns = useMemo(() => {
     if (state.columns.length === 0) return [];
-    const colSet = new Set(state.columns);
+    const colSet = new Set(activeColumns);
     const missing = new Set<string>();
     for (const el of state.badgeConfig.elements) {
       if (el.type === 'data' && !colSet.has(el.content)) {
@@ -329,7 +430,7 @@ export default function Step1({ state, updateState }: Props) {
       }
     }
     return Array.from(missing);
-  }, [state.badgeConfig.elements, state.columns]);
+  }, [state.badgeConfig.elements, state.columns.length, activeColumns]);
 
   const handleProceed = () => {
     if (selectedTemplate === 'saved') {
@@ -340,7 +441,7 @@ export default function Step1({ state, updateState }: Props) {
       updateState({
         badgeConfig: buildStarterTemplate(
           selectedTemplate,
-          state.columns,
+          activeColumns,
           DEFAULT_TEMPLATE_COLOR,
         ),
         step: 2,
@@ -427,7 +528,10 @@ export default function Step1({ state, updateState }: Props) {
                       {fileName ?? '已匯入名單'}
                     </span>
                     <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
-                      {state.excelData.length} 筆 · {state.columns.length} 欄
+                      {state.excelData.length} 筆 ·{' '}
+                      {state.excludedColumns.length > 0
+                        ? `${activeColumns.length}/${state.columns.length} 欄`
+                        : `${state.columns.length} 欄`}
                     </span>
                     {workbook && workbook.SheetNames.length > 1 && (
                       <select
@@ -469,9 +573,9 @@ export default function Step1({ state, updateState }: Props) {
                       onClick={handleClearData}
                       title="清除名單並重新上傳"
                       aria-label="清除名單"
-                      className="w-7 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer shrink-0"
+                      className="w-7 h-7 rounded-md flex items-center justify-center text-red-600 bg-red-50 border border-red-200 hover:text-red-700 hover:bg-red-100 transition-colors cursor-pointer shrink-0"
                     >
-                      <X size={16} />
+                      <X size={16} strokeWidth={2.5} />
                     </button>
                   </div>
                 </div>
@@ -493,15 +597,41 @@ export default function Step1({ state, updateState }: Props) {
                             className="w-3.5 h-3.5 accent-indigo-600 rounded cursor-pointer"
                           />
                         </th>
-                        <th className="px-2 py-1.5 w-10 text-xs font-semibold text-slate-500">#</th>
-                        {state.columns.map((col) => (
-                          <th
-                            key={col}
-                            className="px-3 py-1.5 text-xs font-semibold text-slate-600 whitespace-nowrap"
-                          >
-                            {col}
-                          </th>
-                        ))}
+                        <th className="px-2 py-1.5 w-12 text-center text-xs font-semibold text-slate-500">#</th>
+                        {state.columns.map((col) => {
+                          const isExcluded = excludedSet.has(col);
+                          return (
+                            <th
+                              key={col}
+                              className={`group px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                                isExcluded
+                                  ? 'bg-slate-100 text-slate-400'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              <div className="inline-flex items-center gap-1">
+                                <span className={isExcluded ? 'line-through' : ''}>{col}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleColumn(col)}
+                                  title={isExcluded ? `加入「${col}」欄位` : `移除「${col}」欄位`}
+                                  aria-label={isExcluded ? `加入「${col}」欄位` : `移除「${col}」欄位`}
+                                  className={`p-0.5 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer ${
+                                    isExcluded
+                                      ? 'text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100'
+                                      : 'text-red-500 hover:text-red-700 hover:bg-red-100'
+                                  }`}
+                                >
+                                  {isExcluded ? (
+                                    <Check size={13} strokeWidth={2.5} />
+                                  ) : (
+                                    <X size={13} strokeWidth={2.5} />
+                                  )}
+                                </button>
+                              </div>
+                            </th>
+                          );
+                        })}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -521,7 +651,7 @@ export default function Step1({ state, updateState }: Props) {
                             <tr
                               key={idx}
                               onClick={() => toggleRow(idx)}
-                              className={`cursor-pointer transition-colors ${
+                              className={`group cursor-pointer transition-colors ${
                                 checked
                                   ? 'hover:bg-indigo-50/40 text-slate-800'
                                   : 'bg-slate-50/60 text-slate-400 hover:bg-slate-100/60'
@@ -539,17 +669,44 @@ export default function Step1({ state, updateState }: Props) {
                                   className="w-3.5 h-3.5 accent-indigo-600 rounded cursor-pointer"
                                 />
                               </td>
-                              <td className="px-2 py-1.5 text-xs text-slate-400 tabular-nums">
-                                {idx + 1}
-                              </td>
-                              {state.columns.map((col) => (
-                                <td
-                                  key={col}
-                                  className="px-3 py-1.5 whitespace-nowrap max-w-[200px] truncate"
+                              <td
+                                className="px-2 py-1.5 w-12 text-center relative"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <span
+                                  className={`text-xs text-slate-400 tabular-nums transition-opacity ${
+                                    sheetRows.length > 0
+                                      ? 'group-hover:opacity-0 group-focus-within:opacity-0'
+                                      : ''
+                                  }`}
                                 >
-                                  {row[col]}
-                                </td>
-                              ))}
+                                  {idx + 1}
+                                </span>
+                                {sheetRows.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetHeaderRow(idx)}
+                                    title="將此列設為標題列"
+                                    aria-label={`將第 ${idx + 1} 列設為標題列`}
+                                    className="absolute inset-0 m-auto w-7 h-6 rounded flex items-center justify-center text-indigo-600 hover:bg-indigo-100 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                                  >
+                                    <Heading size={14} strokeWidth={2.2} />
+                                  </button>
+                                )}
+                              </td>
+                              {state.columns.map((col) => {
+                                const isExcluded = excludedSet.has(col);
+                                return (
+                                  <td
+                                    key={col}
+                                    className={`px-3 py-1.5 whitespace-nowrap max-w-[200px] truncate transition-colors ${
+                                      isExcluded ? 'bg-slate-100/80 text-slate-400' : ''
+                                    }`}
+                                  >
+                                    {row[col]}
+                                  </td>
+                                );
+                              })}
                             </tr>
                           );
                         })
@@ -572,19 +729,41 @@ export default function Step1({ state, updateState }: Props) {
                 <p className="text-sm font-semibold text-indigo-700">放開檔案以更換名單</p>
               </div>
             )}
+
+            {/* 欄位移除／加入短暫提示（浮動顯示，不影響版面高度） */}
+            {colToast && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1.5 rounded-full bg-slate-900/90 text-white text-xs font-medium shadow-lg whitespace-nowrap"
+              >
+                {colToast}
+              </div>
+            )}
           </div>
 
           {/* 固定控制列 */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-            <label className="flex items-center gap-2 text-slate-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={hasHeader}
-                onChange={(e) => handleHeaderToggle(e.target.checked)}
-                className="w-4 h-4 accent-indigo-600 rounded"
-              />
-              <span>第一列為標題列</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2 text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={hasHeader}
+                  onChange={(e) => handleHeaderToggle(e.target.checked)}
+                  className="w-4 h-4 accent-indigo-600 rounded"
+                />
+                <span>包含標題列</span>
+              </label>
+              {hasData && sheetRows.length > 0 && (
+                <span className="text-[11px] text-slate-400">
+                  {!hasHeader
+                    ? '移至列號可改設為標題'
+                    : headerRowIndex !== null && headerRowIndex > 0
+                      ? `目前第 ${headerRowIndex + 1} 列`
+                      : '預設第 1 列 · 移至列號可改設'}
+                </span>
+              )}
+            </div>
 
             {!hasData ? (
               <button
@@ -758,7 +937,7 @@ export default function Step1({ state, updateState }: Props) {
                     className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 bg-white hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
                   >
                     {selectedTemplate === 'saved'
-                      ? '繼續上次設計'
+                      ? '略過匯入，繼續上次設計'
                       : selectedTemplate === 'blank'
                         ? '略過匯入，以空白開始'
                         : '略過匯入，套用模板設計'}

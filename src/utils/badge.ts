@@ -399,10 +399,11 @@ export function formatCellValue(value: unknown): string {
   return String(value);
 }
 
-/** 解析二維陣列工作表資料（略過前導空列與全空列、處理稀疏列與重複欄名） */
+/** 解析二維陣列工作表資料（略過前導空列與全空列、支援指定標題列、處理稀疏列與重複欄名） */
 export function parseSheetRows(
   rawRows: unknown[][],
   hasHeader: boolean,
+  headerRowIndex = 0,
 ): { columns: string[]; excelData: Record<string, string>[] } {
   const normalizedRows = rawRows.map((row) =>
     Array.isArray(row) ? row.map((cell) => formatCellValue(cell)) : [],
@@ -424,7 +425,8 @@ export function parseSheetRows(
   let dataRows: string[][];
 
   if (hasHeader) {
-    const headerRow = contentRows[0];
+    const safeIdx = Math.max(0, Math.min(contentRows.length - 1, Math.round(headerRowIndex)));
+    const headerRow = contentRows[safeIdx];
     const baseHeaders = Array.from({ length: maxCols }, (_, index) => {
       const trimmed = (headerRow[index] ?? '').trim();
       return trimmed !== '' ? trimmed : `欄位${index + 1}`;
@@ -436,7 +438,7 @@ export function parseSheetRows(
     columns = baseHeaders.map((h, index) =>
       counts[h] > 1 ? `${h}（第${index + 1}欄）` : h,
     );
-    dataRows = contentRows.slice(1).filter((row) => !isRowEmpty(row));
+    dataRows = contentRows.filter((row, idx) => idx !== safeIdx && !isRowEmpty(row));
   } else {
     columns = Array.from({ length: maxCols }, (_, index) => `欄位${index + 1}`);
     dataRows = contentRows.filter((row) => !isRowEmpty(row));

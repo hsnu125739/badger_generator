@@ -53,7 +53,12 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 export default function Step2({ state, updateState, customFonts, onAddCustomFont }: Props) {
-  const { badgeConfig, printConfig, columns, excelData, selectedRowIndices } = state;
+  const { badgeConfig, printConfig, columns, excludedColumns, excelData, selectedRowIndices } =
+    state;
+  const activeColumns = useMemo(() => {
+    const excluded = new Set(excludedColumns);
+    return columns.filter((col) => !excluded.has(col));
+  }, [columns, excludedColumns]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [previewIdx, setPreviewIdx] = useState(0);
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
@@ -212,7 +217,7 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
     const offset = (count % 6) * 12;
     const newElement = createBadgeElement({
       type,
-      content: type === 'text' ? '固定文字' : columns[0] || '資料欄位',
+      content: type === 'text' ? '固定文字' : activeColumns[0] || '資料欄位',
       x: Math.min(Math.max(0, badgePxWidth - 120), 20 + offset),
       y: Math.min(Math.max(0, badgePxHeight - 40), 20 + offset),
       width: 120,
@@ -814,7 +819,7 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
       <Step2Inspector
         badgeConfig={badgeConfig}
         printConfig={printConfig}
-        columns={columns}
+        columns={activeColumns}
         selectedElement={selectedElement}
         allFontOptions={allFontOptions}
         templateMsg={templateMsg}

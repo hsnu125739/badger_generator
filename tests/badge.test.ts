@@ -74,6 +74,20 @@ describe('parseSheetRows', () => {
   it('全空工作表應拋出錯誤', () => {
     assert.throws(() => parseSheetRows([[], ['  ', null]], true), /沒有有效資料/);
   });
+
+  it('支援指定任意列為標題列且保留其餘所有列為資料列', () => {
+    const raw = [
+      ['2026 年度研討會', ''],
+      ['製表日期 2026-12-22', ''],
+      ['姓名', '單位'],
+      ['王小明', '研發部'],
+    ];
+    const parsed = parseSheetRows(raw, true, 2);
+    assert.deepEqual(parsed.columns, ['姓名', '單位']);
+    assert.equal(parsed.excelData.length, 3);
+    assert.deepEqual(parsed.excelData[0], { 姓名: '2026 年度研討會', 單位: '' });
+    assert.deepEqual(parsed.excelData[2], { 姓名: '王小明', 單位: '研發部' });
+  });
 });
 
 describe('calculatePrintLayout', () => {
