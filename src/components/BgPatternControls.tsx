@@ -276,7 +276,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
           <PatternSlider
             id="pat-poly-horiz"
             label="橫線密度"
-            value={pat.polyHoriz ?? 6}
+            value={pat.polyHoriz ?? 12}
             min={BG_PATTERN_LIMITS.polyHoriz[0]}
             max={BG_PATTERN_LIMITS.polyHoriz[1]}
             unit=" 排"
@@ -293,7 +293,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
           <PatternSlider
             id="pat-poly-diag"
             label="斜線密度"
-            value={pat.polyDiag ?? 9}
+            value={pat.polyDiag ?? 12}
             min={BG_PATTERN_LIMITS.polyDiag[0]}
             max={BG_PATTERN_LIMITS.polyDiag[1]}
             unit=" 欄"
@@ -319,7 +319,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
           <PatternSlider
             id="pat-poly-rand"
             label="隨機度"
-            value={pat.polyRandom ?? 45}
+            value={pat.polyRandom ?? 50}
             min={BG_PATTERN_LIMITS.polyRandom[0]}
             max={BG_PATTERN_LIMITS.polyRandom[1]}
             unit="%"
@@ -328,7 +328,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
           <PatternSlider
             id="pat-poly-veil"
             label="中央柔白"
-            value={pat.centerVeil ?? 45}
+            value={pat.centerVeil ?? 50}
             min={BG_PATTERN_LIMITS.centerVeil[0]}
             max={BG_PATTERN_LIMITS.centerVeil[1]}
             unit="%"

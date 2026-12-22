@@ -501,11 +501,11 @@ describe('presets and starter templates', () => {
 
     // low-poly：橫線偏移 0% 與 100% 一致且皆切於交點（無內部垂直邊）、50% 產生非三角形多邊形
     const lpDefault = createDefaultBgPattern('low-poly', '#0ea5e9');
-    assert.equal(lpDefault.polyHoriz, 6);
-    assert.equal(lpDefault.polyDiag, 9);
+    assert.equal(lpDefault.polyHoriz, 12);
+    assert.equal(lpDefault.polyDiag, 12);
     assert.equal(lpDefault.polyHorizOffset, 0);
-    assert.equal(lpDefault.polyRandom, 45);
-    assert.equal(lpDefault.centerVeil, 45);
+    assert.equal(lpDefault.polyRandom, 50);
+    assert.equal(lpDefault.centerVeil, 50);
     const lpSvg = decodeSvg(buildBackgroundSvg(lpDefault));
     assert.equal(lpSvg, decodeSvg(buildBackgroundSvg(lpDefault)));
     assert.equal(lpSvg, decodeSvg(buildBackgroundSvg({ ...lpDefault, polyHorizOffset: 100 })));
@@ -542,7 +542,7 @@ describe('presets and starter templates', () => {
       }
       return { poly, area: Math.abs(s) / 2, fill: m[2] };
     });
-    const baseTriArea = 0.5 * (360 / 9) * (216 / 6);
+    const baseTriArea = 0.5 * (360 / 12) * (216 / 12);
     const smallThreshold = 0.15 * baseTriArea;
     const edgeKey20 = (a: number[], b: number[]) => {
       const ka = `${Math.round(a[0] * 10)},${Math.round(a[1] * 10)}`;

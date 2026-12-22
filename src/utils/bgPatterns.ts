@@ -199,11 +199,11 @@ export function createDefaultBgPattern(
         id,
         color1: themeColor,
         color2: defaultLowPolyContrast(themeColor),
-        polyHoriz: 6,
-        polyDiag: 9,
+        polyHoriz: 12,
+        polyDiag: 12,
         polyHorizOffset: 0,
-        polyRandom: 45,
-        centerVeil: 45,
+        polyRandom: 50,
+        centerVeil: 50,
       };
     case 'dots':
       return {
@@ -339,12 +339,12 @@ function buildLowPolySvg(pattern: BgPatternConfig): string {
   const cBR = hslToRgb(pB.h, satB, lightB);
   const cTR = hslToRgb(wrapHue(pB.h + 15), satB, lightB);
 
-  const hRows = Math.round(clamp(pattern.polyHoriz ?? 6, BG_PATTERN_LIMITS.polyHoriz));
-  const dCols = Math.round(clamp(pattern.polyDiag ?? 9, BG_PATTERN_LIMITS.polyDiag));
+  const hRows = Math.round(clamp(pattern.polyHoriz ?? 12, BG_PATTERN_LIMITS.polyHoriz));
+  const dCols = Math.round(clamp(pattern.polyDiag ?? 12, BG_PATTERN_LIMITS.polyDiag));
   const offsetPct = clamp(pattern.polyHorizOffset ?? 0, BG_PATTERN_LIMITS.polyHorizOffset);
-  const rand = clamp(pattern.polyRandom ?? 45, BG_PATTERN_LIMITS.polyRandom) / 100;
+  const rand = clamp(pattern.polyRandom ?? 50, BG_PATTERN_LIMITS.polyRandom) / 100;
   const seed = Math.round(clamp(pattern.polySeed ?? 0, BG_PATTERN_LIMITS.polySeed));
-  const veil = clamp(pattern.centerVeil ?? 45, BG_PATTERN_LIMITS.centerVeil) / 100;
+  const veil = clamp(pattern.centerVeil ?? 50, BG_PATTERN_LIMITS.centerVeil) / 100;
 
   const w = 360;
   const ht = 216;
