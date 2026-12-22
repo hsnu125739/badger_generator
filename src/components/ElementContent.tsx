@@ -216,6 +216,7 @@ export default function ElementContent({ element, displayText }: Props) {
               width: '100%',
               height: '100%',
               objectFit: 'contain',
+              opacity: Math.max(0, Math.min(100, element.opacity ?? 100)) / 100,
               pointerEvents: 'none',
             }}
           />

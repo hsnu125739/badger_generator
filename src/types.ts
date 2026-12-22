@@ -62,6 +62,7 @@ export interface BadgeElement {
   overflow: TextOverflowMode;
   rotation?: number; // 旋轉角度 (-180 ~ 180 度)，支援所有物件
   imageUrl?: string;
+  opacity?: number; // 圖片不透明度 (0..100，預設 100)
   zIndex: number;
   scale?: number;
   origWidth?: number;

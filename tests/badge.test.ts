@@ -448,6 +448,28 @@ describe('shape, snap, glow, and rotation helpers', () => {
             height: 80,
             triangleApex: 150,
           },
+          {
+            id: 'img1',
+            type: 'image',
+            content: 'Logo',
+            x: 10,
+            y: 10,
+            width: 60,
+            height: 60,
+            imageUrl: 'data:image/png;base64,abc',
+            opacity: 42.5,
+          },
+          {
+            id: 'img2',
+            type: 'image',
+            content: 'Logo夾限',
+            x: 10,
+            y: 10,
+            width: 60,
+            height: 60,
+            imageUrl: 'data:image/png;base64,abc',
+            opacity: -10,
+          },
         ],
       },
     });
@@ -465,6 +487,8 @@ describe('shape, snap, glow, and rotation helpers', () => {
     assert.equal(t1.rotation, -15);
     assert.equal(parsed.badgeConfig.elements[2].triangleApex, 25.5);
     assert.equal(parsed.badgeConfig.elements[3].triangleApex, 100);
+    assert.equal(parsed.badgeConfig.elements[4].opacity, 42.5);
+    assert.equal(parsed.badgeConfig.elements[5].opacity, 0);
   });
 });
 

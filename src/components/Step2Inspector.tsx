@@ -1435,45 +1435,95 @@ export default function Step2Inspector({
                 selectedElement.height / (selectedElement.scale ?? 1);
               const maxScale = Math.max(0.05, Math.min(badgePxWidth / origW, badgePxHeight / origH));
               const currentScale = selectedElement.scale ?? 1;
+              const currentOpacity = selectedElement.opacity ?? 100;
               return (
-                <div>
-                  <label htmlFor="img-scale" className="block text-xs text-gray-500 mb-1">
-                    圖片縮放比例
-                  </label>
-                  <div className="flex items-center gap-2">
+                <div className="space-y-3">
+                  <div>
+                    <label htmlFor="img-scale" className="block text-xs text-gray-500 mb-1">
+                      圖片縮放比例
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="img-scale"
+                        type="range"
+                        min="0.01"
+                        max={maxScale}
+                        step="0.01"
+                        value={Math.min(currentScale, maxScale)}
+                        onPointerDown={() => {
+                          activeSliderDragRef.current = {
+                            key: `img-scale:${selectedElement.id}`,
+                            pushed: false,
+                          };
+                        }}
+                        onPointerUp={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
+                        onPointerCancel={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
+                        onBlur={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
+                        onChange={(e) => {
+                          const newScale = parseFloat(e.target.value);
+                          updateElementCoalesced(
+                            selectedElement.id,
+                            {
+                              scale: newScale,
+                              width: origW * newScale,
+                              height: origH * newScale,
+                            },
+                            `img-scale:${selectedElement.id}`,
+                          );
+                        }}
+                        className="w-full accent-indigo-600"
+                      />
+                      <span className="text-xs text-gray-600 min-w-[4ch] tabular-nums text-right">
+                        {Math.round(currentScale * 100)}%
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="img-opacity" className="text-xs text-gray-500">
+                        不透明度 (%)
+                      </label>
+                      <NumberInput
+                        id="img-opacity"
+                        min={0}
+                        max={100}
+                        value={currentOpacity}
+                        onChange={(val) =>
+                          updateElementCoalesced(
+                            selectedElement.id,
+                            { opacity: val },
+                            `img-opacity:${selectedElement.id}`,
+                          )
+                        }
+                        className="w-16 h-7 border border-slate-300 rounded-md px-1.5 text-xs text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      />
+                    </div>
                     <input
-                      id="img-scale"
                       type="range"
-                      min="0.01"
-                      max={maxScale}
-                      step="0.01"
-                      value={Math.min(currentScale, maxScale)}
+                      min="0"
+                      max="100"
+                      step="1"
+                      aria-label="圖片不透明度滑桿"
+                      value={currentOpacity}
                       onPointerDown={() => {
                         activeSliderDragRef.current = {
-                          key: `img-scale:${selectedElement.id}`,
+                          key: `img-opacity:${selectedElement.id}`,
                           pushed: false,
                         };
                       }}
-                      onPointerUp={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
-                      onPointerCancel={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
-                      onBlur={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
-                      onChange={(e) => {
-                        const newScale = parseFloat(e.target.value);
+                      onPointerUp={() => endSliderDrag(`img-opacity:${selectedElement.id}`)}
+                      onPointerCancel={() => endSliderDrag(`img-opacity:${selectedElement.id}`)}
+                      onBlur={() => endSliderDrag(`img-opacity:${selectedElement.id}`)}
+                      onChange={(e) =>
                         updateElementCoalesced(
                           selectedElement.id,
-                          {
-                            scale: newScale,
-                            width: origW * newScale,
-                            height: origH * newScale,
-                          },
-                          `img-scale:${selectedElement.id}`,
-                        );
-                      }}
+                          { opacity: Number(e.target.value) },
+                          `img-opacity:${selectedElement.id}`,
+                        )
+                      }
                       className="w-full accent-indigo-600"
                     />
-                    <span className="text-xs text-gray-600 min-w-[4ch] tabular-nums text-right">
-                      {Math.round(currentScale * 100)}%
-                    </span>
                   </div>
                 </div>
               );

@@ -752,6 +752,7 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
         ? Math.max(-180, Math.min(180, el.rotation))
         : 0,
       imageUrl: typeof el.imageUrl === 'string' ? el.imageUrl : undefined,
+      opacity: isFiniteNum(el.opacity) ? Math.max(0, Math.min(100, el.opacity)) : undefined,
       zIndex: num('zIndex', idx + 1),
       scale: isFiniteNum(el.scale) ? el.scale : undefined,
       origWidth: isFiniteNum(el.origWidth) ? el.origWidth : undefined,
