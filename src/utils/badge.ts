@@ -1,11 +1,6 @@
 import type {
   BadgeConfig,
   BadgeElement,
-  BgPatternConfig,
-  BgTextureId,
-  CornerPos,
-  GlowPos,
-  GradientDir,
   Orientation,
   PageSizeKey,
   PrintConfig,
@@ -13,6 +8,7 @@ import type {
   ShapeKind,
   StrokeStyle,
 } from '../types.ts';
+import { parseBgPattern } from './bgPatterns.ts';
 
 export const SHAPE_LABELS: Record<ShapeKind, string> = {
   line: '直線',
@@ -692,17 +688,6 @@ const VALID_ALIGNS = new Set<string>(['left', 'center', 'right', 'justify']);
 const VALID_OVERFLOWS = new Set<string>(['visible', 'hidden', 'shrink', 'wrap']);
 const VALID_SHAPES = new Set<string>(['line', 'rect', 'ellipse', 'triangle', 'wave']);
 const VALID_STROKE_STYLES = new Set<string>(['solid', 'dashed', 'dotted']);
-const VALID_BG_TEXTURE_IDS = new Set<string>([
-  'soft-gradient',
-  'corner-glow',
-  'corner-curves',
-  'low-poly',
-  'dots',
-  'stripes',
-  'grid',
-  'diamond',
-  'paper',
-]);
 const VALID_SHAPE_DECO_IDS = new Set<string>([
   'top-banner',
   'left-stripe',
@@ -711,71 +696,6 @@ const VALID_SHAPE_DECO_IDS = new Set<string>([
   'corner-arc',
   'diag-ribbon',
 ]);
-const VALID_GRADIENT_DIRS = new Set<string>(['diag-br', 'right', 'down', 'diag-bl', 'radial']);
-const VALID_CORNERS = new Set<string>(['br', 'bl', 'tr', 'tl']);
-const VALID_GLOW_POS = new Set<string>(['tr-bl', 'tl-br', 'all']);
-
-function clampNum(v: unknown, min: number, max: number): number | undefined {
-  return typeof v === 'number' && Number.isFinite(v)
-    ? Math.max(min, Math.min(max, v))
-    : undefined;
-}
-
-function parseBgPattern(raw: unknown): BgPatternConfig | undefined {
-  if (typeof raw !== 'object' || raw === null) return undefined;
-  const p = raw as Record<string, unknown>;
-  if (typeof p.id !== 'string' || !VALID_BG_TEXTURE_IDS.has(p.id)) return undefined;
-  if (typeof p.color1 !== 'string' || !p.color1) return undefined;
-  const polyDiag = clampNum(p.polyDiag, 3, 24);
-  const maxSkew = polyDiag !== undefined ? Math.round(polyDiag) : 24;
-  return {
-    id: p.id as BgTextureId,
-    color1: p.color1,
-    ...(typeof p.color2 === 'string' && p.color2 ? { color2: p.color2 } : {}),
-    ...(typeof p.gradientDir === 'string' && VALID_GRADIENT_DIRS.has(p.gradientDir)
-      ? { gradientDir: p.gradientDir as GradientDir }
-      : {}),
-    ...(clampNum(p.gradientMid, 0, 100) !== undefined
-      ? { gradientMid: clampNum(p.gradientMid, 0, 100) }
-      : {}),
-    ...(typeof p.corner === 'string' && VALID_CORNERS.has(p.corner)
-      ? { corner: p.corner as CornerPos }
-      : {}),
-    ...(clampNum(p.widthPct, 30, 100) !== undefined
-      ? { widthPct: clampNum(p.widthPct, 30, 100) }
-      : {}),
-    ...(clampNum(p.heightPct, 30, 100) !== undefined
-      ? { heightPct: clampNum(p.heightPct, 30, 100) }
-      : {}),
-    ...(clampNum(p.washOpacity, 0, 100) !== undefined
-      ? { washOpacity: clampNum(p.washOpacity, 0, 100) }
-      : {}),
-    ...(typeof p.glowPos === 'string' && VALID_GLOW_POS.has(p.glowPos)
-      ? { glowPos: p.glowPos as GlowPos }
-      : {}),
-    ...(clampNum(p.glowSize, 25, 100) !== undefined
-      ? { glowSize: clampNum(p.glowSize, 25, 100) }
-      : {}),
-    ...(clampNum(p.polyHoriz, 2, 16) !== undefined
-      ? { polyHoriz: Math.round(clampNum(p.polyHoriz, 2, 16)!) }
-      : {}),
-    ...(polyDiag !== undefined ? { polyDiag: Math.round(polyDiag) } : {}),
-    ...(clampNum(p.polySkew, 0, maxSkew) !== undefined
-      ? { polySkew: clampNum(p.polySkew, 0, maxSkew) }
-      : {}),
-    ...(clampNum(p.polyRandom, 0, 100) !== undefined
-      ? { polyRandom: clampNum(p.polyRandom, 0, 100) }
-      : {}),
-    ...(clampNum(p.centerVeil, 0, 100) !== undefined
-      ? { centerVeil: clampNum(p.centerVeil, 0, 100) }
-      : {}),
-    ...(clampNum(p.angle, 0, 180) !== undefined ? { angle: clampNum(p.angle, 0, 180) } : {}),
-    ...(clampNum(p.size, 0.2, 40) !== undefined ? { size: clampNum(p.size, 0.2, 40) } : {}),
-    ...(clampNum(p.spacing, 6, 160) !== undefined
-      ? { spacing: clampNum(p.spacing, 6, 160) }
-      : {}),
-  };
-}
 
 /** 在匯入邊界驗證範本 JSON，失敗時拋出明確錯誤訊息 */
 export function parseTemplateJson(raw: unknown): BadgeTemplateFile {

@@ -25,13 +25,15 @@ import {
 import type { BadgeElement } from '../src/types.ts';
 import {
   BG_TEXTURE_PRESETS,
+  buildBackgroundSvg,
+  createDefaultBgPattern,
+} from '../src/utils/bgPatterns.ts';
+import {
   SHAPE_DECO_PRESETS,
   STARTER_TEMPLATES,
-  buildBackgroundSvg,
   buildShapeDecoElements,
   buildShapeDecoThumbUri,
   buildStarterTemplate,
-  createDefaultBgPattern,
 } from '../src/utils/presets.ts';
 
 describe('parseSheetRows', () => {
@@ -497,15 +499,16 @@ describe('presets and starter templates', () => {
     assert.ok(diamond.includes('viewBox="0 0 360 216"'));
     assert.ok(diamond.includes('patternTransform="rotate(60)"'));
 
-    // low-poly：預設斜線傾斜=3 時無內部垂直邊、傾斜=0 為純矩形、其餘數值產生多邊形
+    // low-poly：橫線偏移 0% 與 100% 一致且皆切於交點（無內部垂直邊）、50% 產生非三角形多邊形
     const lpDefault = createDefaultBgPattern('low-poly', '#0ea5e9');
     assert.equal(lpDefault.polyHoriz, 6);
     assert.equal(lpDefault.polyDiag, 9);
-    assert.equal(lpDefault.polySkew, 3);
+    assert.equal(lpDefault.polyHorizOffset, 0);
     assert.equal(lpDefault.polyRandom, 45);
     assert.equal(lpDefault.centerVeil, 45);
     const lpSvg = decodeSvg(buildBackgroundSvg(lpDefault));
     assert.equal(lpSvg, decodeSvg(buildBackgroundSvg(lpDefault)));
+    assert.equal(lpSvg, decodeSvg(buildBackgroundSvg({ ...lpDefault, polyHorizOffset: 100 })));
     const parsePolys = (svg: string) =>
       [...svg.matchAll(/points="([^"]+)"/g)].map((m) =>
         m[1].split(' ').map((pair) => pair.split(',').map(Number)),
@@ -513,6 +516,7 @@ describe('presets and starter templates', () => {
     const polys = parsePolys(lpSvg);
     assert.ok(polys.length > 0);
     for (const poly of polys) {
+      assert.equal(poly.length, 3);
       for (let i = 0; i < poly.length; i++) {
         const p1 = poly[i];
         const p2 = poly[(i + 1) % poly.length];
@@ -521,14 +525,53 @@ describe('presets and starter templates', () => {
         assert.equal(interiorVertical, false, `unexpected interior vertical edge: ${JSON.stringify([p1, p2])}`);
       }
     }
-    // skew=0 → 全部為 4 頂點矩形（橫線 × 垂直線）
-    const rectPolys = parsePolys(decodeSvg(buildBackgroundSvg({ ...lpDefault, polySkew: 0 })));
-    assert.equal(rectPolys.length, 6 * 9);
-    assert.ok(rectPolys.every((p) => p.length === 4));
-    // skew=2（橫線與斜線交點錯開）→ 產生非三角形（4 邊以上）多邊形
-    const mixedPolys = parsePolys(decodeSvg(buildBackgroundSvg({ ...lpDefault, polySkew: 2 })));
-    assert.ok(mixedPolys.some((p) => p.length >= 4));
-    assert.ok(mixedPolys.some((p) => p.length === 3));
+    // 橫線偏移 50% → 切在交點正中間，產生 4 邊以上多邊形（梯形／菱形）與三角形
+    const offsetPolys = parsePolys(decodeSvg(buildBackgroundSvg({ ...lpDefault, polyHorizOffset: 50 })));
+    assert.ok(offsetPolys.some((p) => p.length >= 4));
+    assert.ok(offsetPolys.some((p) => p.length === 3));
+
+    // 小面積色塊自動併入共邊相鄰色塊顏色（offset=20% 切出的小碎三角面積遠小於門檻）
+    const offset20Svg = decodeSvg(buildBackgroundSvg({ ...lpDefault, polyHorizOffset: 20 }));
+    const cells20 = [...offset20Svg.matchAll(/points="([^"]+)" fill="(#[0-9a-f]{6})"/g)].map((m) => {
+      const poly = m[1].split(' ').map((pair) => pair.split(',').map(Number));
+      let s = 0;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i];
+        const b = poly[(i + 1) % poly.length];
+        s += a[0] * b[1] - b[0] * a[1];
+      }
+      return { poly, area: Math.abs(s) / 2, fill: m[2] };
+    });
+    const baseTriArea = 0.5 * (360 / 9) * (216 / 6);
+    const smallThreshold = 0.15 * baseTriArea;
+    const edgeKey20 = (a: number[], b: number[]) => {
+      const ka = `${Math.round(a[0] * 10)},${Math.round(a[1] * 10)}`;
+      const kb = `${Math.round(b[0] * 10)},${Math.round(b[1] * 10)}`;
+      return ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+    };
+    const eMap = new Map<string, number[]>();
+    cells20.forEach((c, i) => {
+      for (let e = 0; e < c.poly.length; e++) {
+        const k = edgeKey20(c.poly[e], c.poly[(e + 1) % c.poly.length]);
+        const arr = eMap.get(k);
+        if (arr) arr.push(i);
+        else eMap.set(k, [i]);
+      }
+    });
+    const smallCells = cells20
+      .map((c, i) => ({ c, i }))
+      .filter(({ c }) => c.area < smallThreshold);
+    assert.ok(smallCells.length > 0);
+    for (const { c, i } of smallCells) {
+      const neighborFills = new Set<string>();
+      for (let e = 0; e < c.poly.length; e++) {
+        for (const other of eMap.get(edgeKey20(c.poly[e], c.poly[(e + 1) % c.poly.length])) ?? []) {
+          if (other !== i) neighborFills.add(cells20[other].fill);
+        }
+      }
+      assert.ok(neighborFills.has(c.fill), `small cell #${i} fill ${c.fill} not in neighbors`);
+    }
+
     const lpDiffRand = decodeSvg(buildBackgroundSvg({ ...lpDefault, polyRandom: 0 }));
     assert.notEqual(lpSvg, lpDiffRand);
 
@@ -577,7 +620,7 @@ describe('presets and starter templates', () => {
           angle: 200, // 夾至 180
           polyHoriz: 99, // 夾至 16
           polyDiag: 5, // 5
-          polySkew: 12, // 夾至 polyDiag (5)
+          polyHorizOffset: 150, // 夾至 100
           polyRandom: -5, // 夾至 0
         },
         elements: [
@@ -615,7 +658,7 @@ describe('presets and starter templates', () => {
       angle: 180,
       polyHoriz: 16,
       polyDiag: 5,
-      polySkew: 5,
+      polyHorizOffset: 100,
       polyRandom: 0,
     });
     assert.equal(parsed.badgeConfig.elements[0].decoId, 'top-banner');

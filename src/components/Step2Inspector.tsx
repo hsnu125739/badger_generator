@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useMemo, useRef, useEffect } from 'react';
 import {
   Settings,
   Trash2,
@@ -29,9 +29,6 @@ import type {
   BadgeConfig,
   BadgeElement,
   BgPatternConfig,
-  CornerPos,
-  GlowPos,
-  GradientDir,
   PrintConfig,
   ShapeKind,
   StrokeStyle,
@@ -39,6 +36,7 @@ import type {
 } from '../types.ts';
 import NumberInput from './NumberInput.tsx';
 import ColorPicker from './ColorPicker.tsx';
+import BgPatternControls from './BgPatternControls.tsx';
 import {
   BADGE_PRESETS,
   INITIAL_BADGE_CONFIG,
@@ -54,80 +52,17 @@ import { ensureFontLoaded, loadLocalFontFile, type FontOption } from '../utils/f
 import {
   BG_TEXTURE_PRESETS,
   DEFAULT_THEME_COLOR,
-  SHAPE_DECO_PRESETS,
   buildBackgroundSvg,
+  createDefaultBgPattern,
+  isAspectPattern,
+  type BgTexturePreset,
+} from '../utils/bgPatterns.ts';
+import {
+  SHAPE_DECO_PRESETS,
   buildShapeDecoElements,
   buildShapeDecoThumbUri,
-  createDefaultBgPattern,
-  defaultLowPolyContrast,
-  type BgTexturePreset,
   type ShapeDecoId,
 } from '../utils/presets.ts';
-
-const GRADIENT_DIR_OPTIONS: { value: GradientDir; symbol: string; label: string }[] = [
-  { value: 'diag-br', symbol: '↘', label: '左上至右下' },
-  { value: 'right', symbol: '→', label: '左至右' },
-  { value: 'down', symbol: '↓', label: '上至下' },
-  { value: 'diag-bl', symbol: '↙', label: '右上至左下' },
-  { value: 'radial', symbol: '⊙', label: '放射狀漸層' },
-];
-
-const CORNER_OPTIONS: { value: CornerPos; label: string }[] = [
-  { value: 'br', label: '右下' },
-  { value: 'bl', label: '左下' },
-  { value: 'tr', label: '右上' },
-  { value: 'tl', label: '左上' },
-];
-
-const GLOW_POS_OPTIONS: { value: GlowPos; label: string }[] = [
-  { value: 'tr-bl', label: '右上／左下' },
-  { value: 'tl-br', label: '左上／右下' },
-  { value: 'all', label: '四周柔光' },
-];
-
-const ASPECT_PATTERN_IDS = new Set(['dots', 'stripes', 'grid', 'diamond']);
-
-function PatternSlider({
-  id,
-  label,
-  value,
-  min,
-  max,
-  step = 1,
-  unit = '',
-  onChange,
-}: {
-  id: string;
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step?: number;
-  unit?: string;
-  onChange: (val: number) => void;
-}) {
-  return (
-    <div>
-      <div className="flex items-center justify-between text-xs text-gray-500 mb-1">
-        <label htmlFor={id}>{label}</label>
-        <span className="text-gray-600 font-semibold tabular-nums">
-          {value}
-          {unit}
-        </span>
-      </div>
-      <input
-        id={id}
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full accent-indigo-600"
-      />
-    </div>
-  );
-}
 
 export type TemplateMsg = { type: 'ok' | 'err'; text: string } | null;
 
@@ -248,7 +183,7 @@ export default function Step2Inspector({
       ...prev,
       width,
       height,
-      ...(prev.bgPattern && ASPECT_PATTERN_IDS.has(prev.bgPattern.id)
+      ...(prev.bgPattern && isAspectPattern(prev.bgPattern.id)
         ? { backgroundImage: buildBackgroundSvg(prev.bgPattern, width, height) }
         : {}),
     }));
@@ -557,399 +492,12 @@ export default function Step2Inspector({
                   </div>
 
                   <div className="space-y-3 pt-2 border-t border-gray-100">
-                    {badgeConfig.bgPattern ? (() => {
-                      const pat = badgeConfig.bgPattern;
-                      const segCls = (active: boolean) =>
-                        `py-1.5 text-xs rounded-md border cursor-pointer transition-colors ${
-                          active
-                            ? 'border-indigo-500 bg-indigo-50 text-indigo-700 font-semibold'
-                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                        }`;
-                      return (
-                        <div className="space-y-3">
-                          {pat.id === 'soft-gradient' && (
-                            <>
-                              <div>
-                                <span className="block text-xs text-gray-500 mb-1">漸層方向</span>
-                                <div className="grid grid-cols-5 gap-1">
-                                  {GRADIENT_DIR_OPTIONS.map((opt) => (
-                                    <button
-                                      key={opt.value}
-                                      type="button"
-                                      title={opt.label}
-                                      aria-label={opt.label}
-                                      aria-pressed={(pat.gradientDir ?? 'diag-br') === opt.value}
-                                      onClick={() => updateBgPattern({ gradientDir: opt.value })}
-                                      className={segCls((pat.gradientDir ?? 'diag-br') === opt.value)}
-                                    >
-                                      {opt.symbol}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                              <div className="grid grid-cols-2 gap-2">
-                                <div>
-                                  <span className="block text-xs text-gray-500 mb-1">
-                                    {pat.gradientDir === 'radial' ? '中心色' : '起始色'}
-                                  </span>
-                                  <ColorPicker
-                                    label={pat.gradientDir === 'radial' ? '中心色' : '起始色'}
-                                    color={pat.color1}
-                                    allowTransparent
-                                    onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
-                                  />
-                                </div>
-                                <div>
-                                  <span className="block text-xs text-gray-500 mb-1">
-                                    {pat.gradientDir === 'radial' ? '外圍色' : '結束色'}
-                                  </span>
-                                  <ColorPicker
-                                    label={pat.gradientDir === 'radial' ? '外圍色' : '結束色'}
-                                    color={pat.color2 ?? '#ffffff'}
-                                    allowTransparent
-                                    onChange={(c) => updateBgPattern({ color2: c }, 'color2')}
-                                  />
-                                </div>
-                              </div>
-                              <PatternSlider
-                                id="pat-grad-mid"
-                                label="比例"
-                                value={pat.gradientMid ?? 50}
-                                min={0}
-                                max={100}
-                                unit="%"
-                                onChange={(v) => updateBgPattern({ gradientMid: v }, 'gradientMid')}
-                              />
-                            </>
-                          )}
-
-                          {pat.id === 'corner-glow' && (
-                            <>
-                              <div>
-                                <span className="block text-xs text-gray-500 mb-1">柔光位置</span>
-                                <div className="grid grid-cols-3 gap-1">
-                                  {GLOW_POS_OPTIONS.map((opt) => (
-                                    <button
-                                      key={opt.value}
-                                      type="button"
-                                      aria-pressed={(pat.glowPos ?? 'tr-bl') === opt.value}
-                                      onClick={() => updateBgPattern({ glowPos: opt.value })}
-                                      className={segCls((pat.glowPos ?? 'tr-bl') === opt.value)}
-                                    >
-                                      {opt.label}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                              <div className="grid grid-cols-2 gap-2">
-                                <div>
-                                  <span className="block text-xs text-gray-500 mb-1">柔光色 1</span>
-                                  <ColorPicker
-                                    label="柔光色 1"
-                                    color={pat.color1}
-                                    allowTransparent
-                                    onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
-                                  />
-                                </div>
-                                <div>
-                                  <span className="block text-xs text-gray-500 mb-1">柔光色 2</span>
-                                  <ColorPicker
-                                    label="柔光色 2"
-                                    color={pat.color2 ?? 'transparent'}
-                                    allowTransparent
-                                    onChange={(c) => updateBgPattern({ color2: c }, 'color2')}
-                                  />
-                                </div>
-                              </div>
-                              <PatternSlider
-                                id="pat-glow-size"
-                                label="柔光大小"
-                                value={pat.glowSize ?? 65}
-                                min={25}
-                                max={100}
-                                unit="%"
-                                onChange={(v) => updateBgPattern({ glowSize: v }, 'glowSize')}
-                              />
-                            </>
-                          )}
-
-                          {pat.id === 'corner-curves' && (
-                            <>
-                              <div>
-                                <span className="block text-xs text-gray-500 mb-1">主色</span>
-                                <ColorPicker
-                                  label="曲線主色"
-                                  color={pat.color1}
-                                  onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
-                                />
-                              </div>
-                              <div>
-                                <span className="block text-xs text-gray-500 mb-1">角落位置</span>
-                                <div className="grid grid-cols-4 gap-1">
-                                  {CORNER_OPTIONS.map((opt) => (
-                                    <button
-                                      key={opt.value}
-                                      type="button"
-                                      aria-pressed={(pat.corner ?? 'br') === opt.value}
-                                      onClick={() => updateBgPattern({ corner: opt.value })}
-                                      className={segCls((pat.corner ?? 'br') === opt.value)}
-                                    >
-                                      {opt.label}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                              <PatternSlider
-                                id="pat-curve-w"
-                                label="寬度限制"
-                                value={pat.widthPct ?? 70}
-                                min={30}
-                                max={100}
-                                unit="%"
-                                onChange={(v) => updateBgPattern({ widthPct: v }, 'widthPct')}
-                              />
-                              <PatternSlider
-                                id="pat-curve-h"
-                                label="高度限制"
-                                value={pat.heightPct ?? 100}
-                                min={30}
-                                max={100}
-                                unit="%"
-                                onChange={(v) => updateBgPattern({ heightPct: v }, 'heightPct')}
-                              />
-                              <PatternSlider
-                                id="pat-curve-wash"
-                                label="底色暈染"
-                                value={pat.washOpacity ?? 100}
-                                min={0}
-                                max={100}
-                                unit="%"
-                                onChange={(v) => updateBgPattern({ washOpacity: v }, 'washOpacity')}
-                              />
-                            </>
-                          )}
-
-                          {pat.id === 'low-poly' && (
-                            <>
-                              <div className="grid grid-cols-2 gap-2">
-                                <div>
-                                  <span className="block text-xs text-gray-500 mb-1">左側主色</span>
-                                  <ColorPicker
-                                    label="左側主色"
-                                    color={pat.color1}
-                                    onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
-                                  />
-                                </div>
-                                <div>
-                                  <div className="flex items-center justify-between mb-1">
-                                    <span className="text-xs text-gray-500">右側對比色</span>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        updateBgPattern({
-                                          color2: defaultLowPolyContrast(pat.color1),
-                                        })
-                                      }
-                                      className="text-[10px] text-indigo-600 hover:text-indigo-800 cursor-pointer"
-                                    >
-                                      自動
-                                    </button>
-                                  </div>
-                                  <ColorPicker
-                                    label="右側對比色"
-                                    color={pat.color2 ?? defaultLowPolyContrast(pat.color1)}
-                                    onChange={(c) => updateBgPattern({ color2: c }, 'color2')}
-                                  />
-                                </div>
-                              </div>
-                              <PatternSlider
-                                id="pat-poly-horiz"
-                                label="橫線密度"
-                                value={pat.polyHoriz ?? 6}
-                                min={2}
-                                max={16}
-                                unit=" 排"
-                                onChange={(v) => updateBgPattern({ polyHoriz: v }, 'polyHoriz')}
-                              />
-                              <PatternSlider
-                                id="pat-poly-diag"
-                                label="斜線密度"
-                                value={pat.polyDiag ?? 9}
-                                min={3}
-                                max={24}
-                                unit=" 欄"
-                                onChange={(v) =>
-                                  updateBgPattern(
-                                    {
-                                      polyDiag: v,
-                                      ...(pat.polySkew !== undefined && pat.polySkew > v
-                                        ? { polySkew: v }
-                                        : {}),
-                                    },
-                                    'polyDiag',
-                                  )
-                                }
-                              />
-                              <PatternSlider
-                                id="pat-poly-skew"
-                                label="斜線傾斜"
-                                value={Math.min(
-                                  pat.polyDiag ?? 9,
-                                  pat.polySkew ?? Math.min(pat.polyDiag ?? 9, (pat.polyHoriz ?? 6) / 2),
-                                )}
-                                min={0}
-                                max={pat.polyDiag ?? 9}
-                                step={0.5}
-                                onChange={(v) => updateBgPattern({ polySkew: v }, 'polySkew')}
-                              />
-                              <PatternSlider
-                                id="pat-poly-rand"
-                                label="隨機度"
-                                value={pat.polyRandom ?? 45}
-                                min={0}
-                                max={100}
-                                unit="%"
-                                onChange={(v) => updateBgPattern({ polyRandom: v }, 'polyRandom')}
-                              />
-                              <PatternSlider
-                                id="pat-poly-veil"
-                                label="中央柔白"
-                                value={pat.centerVeil ?? 45}
-                                min={0}
-                                max={100}
-                                unit="%"
-                                onChange={(v) => updateBgPattern({ centerVeil: v }, 'centerVeil')}
-                              />
-                            </>
-                          )}
-
-                          {(pat.id === 'dots' ||
-                            pat.id === 'stripes' ||
-                            pat.id === 'grid' ||
-                            pat.id === 'diamond') && (
-                            <>
-                              <div className="grid grid-cols-2 gap-2">
-                                <div>
-                                  <span className="block text-xs text-gray-500 mb-1">
-                                    {pat.id === 'dots'
-                                      ? '點色'
-                                      : pat.id === 'stripes'
-                                        ? '條紋色'
-                                        : '線條色'}
-                                  </span>
-                                  <ColorPicker
-                                    label={
-                                      pat.id === 'dots'
-                                        ? '點色'
-                                        : pat.id === 'stripes'
-                                          ? '條紋色'
-                                          : '線條色'
-                                    }
-                                    color={pat.color1}
-                                    allowTransparent
-                                    onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
-                                  />
-                                </div>
-                                <div>
-                                  <span className="block text-xs text-gray-500 mb-1">底色</span>
-                                  <ColorPicker
-                                    label="底色"
-                                    color={pat.color2 ?? '#ffffff'}
-                                    allowTransparent
-                                    onChange={(c) => updateBgPattern({ color2: c }, 'color2')}
-                                  />
-                                </div>
-                              </div>
-                              {(pat.id === 'stripes' || pat.id === 'diamond') && (
-                                <PatternSlider
-                                  id="pat-angle"
-                                  label="角度"
-                                  value={pat.angle ?? (pat.id === 'stripes' ? 45 : 0)}
-                                  min={0}
-                                  max={180}
-                                  unit="°"
-                                  onChange={(v) => updateBgPattern({ angle: v }, 'angle')}
-                                />
-                              )}
-                              <PatternSlider
-                                id="pat-size"
-                                label={
-                                  pat.id === 'dots'
-                                    ? '點大小'
-                                    : pat.id === 'stripes'
-                                      ? '條紋粗細'
-                                      : '線寬'
-                                }
-                                value={
-                                  pat.size ??
-                                  (pat.id === 'dots'
-                                    ? 1.4
-                                    : pat.id === 'stripes'
-                                      ? 4
-                                      : pat.id === 'grid'
-                                        ? 1
-                                        : 1.2)
-                                }
-                                min={pat.id === 'dots' ? 0.6 : pat.id === 'stripes' ? 1 : 0.5}
-                                max={pat.id === 'dots' ? 3.5 : pat.id === 'stripes' ? 20 : 4}
-                                step={pat.id === 'stripes' ? 0.5 : 0.1}
-                                unit="px"
-                                onChange={(v) => updateBgPattern({ size: v }, 'size')}
-                              />
-                              <PatternSlider
-                                id="pat-spacing"
-                                label="間距"
-                                value={
-                                  pat.spacing ??
-                                  (pat.id === 'dots'
-                                    ? 24
-                                    : pat.id === 'stripes'
-                                      ? 16
-                                      : pat.id === 'grid'
-                                        ? 32
-                                        : 40)
-                                }
-                                min={
-                                  pat.id === 'dots'
-                                    ? 10
-                                    : pat.id === 'stripes'
-                                      ? 8
-                                      : pat.id === 'grid'
-                                        ? 12
-                                        : 16
-                                }
-                                max={pat.id === 'dots' ? 64 : pat.id === 'diamond' ? 100 : 80}
-                                unit="px"
-                                onChange={(v) => updateBgPattern({ spacing: v }, 'spacing')}
-                              />
-                            </>
-                          )}
-
-                          {pat.id === 'paper' && (
-                            <div className="grid grid-cols-2 gap-2">
-                              <div>
-                                <span className="block text-xs text-gray-500 mb-1">紙底色</span>
-                                <ColorPicker
-                                  label="紙底色"
-                                  color={pat.color1}
-                                  allowTransparent
-                                  onChange={(c) => updateBgPattern({ color1: c }, 'color1')}
-                                />
-                              </div>
-                              <div>
-                                <span className="block text-xs text-gray-500 mb-1">疊色</span>
-                                <ColorPicker
-                                  label="疊色"
-                                  color={pat.color2 ?? 'transparent'}
-                                  allowTransparent
-                                  onChange={(c) => updateBgPattern({ color2: c }, 'color2')}
-                                />
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })() : (
+                    {badgeConfig.bgPattern ? (
+                      <BgPatternControls
+                        pattern={badgeConfig.bgPattern}
+                        onChange={updateBgPattern}
+                      />
+                    ) : (
                       <div>
                         <label htmlFor="bg-mode" className="block text-xs text-gray-500 mb-1">
                           顯示方式

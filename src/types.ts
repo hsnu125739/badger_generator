@@ -39,7 +39,7 @@ export interface BgPatternConfig {
   glowSize?: number; // 25..100
   polyHoriz?: number; // 2..16（low-poly 橫線密度）
   polyDiag?: number; // 3..24（low-poly 斜線密度）
-  polySkew?: number; // 0..polyDiag（low-poly 斜線傾斜，0=垂直線）
+  polyHorizOffset?: number; // 0..100（low-poly 橫線向下偏移百分比，0% 與 100% 皆切於交點）
   polyRandom?: number; // 0..100（low-poly 隨機度）
   centerVeil?: number; // 0..100（low-poly 中央柔白遮罩）
   angle?: number; // 0..180（stripes / diamond 角度）
