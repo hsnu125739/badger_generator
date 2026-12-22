@@ -3,7 +3,7 @@
   "templates": [
     {
       "id": "conference",
-      "label": "研討會識別證",
+      "label": "相調名牌",
       "badgeConfig": {
         "width": 90,
         "height": 54,
@@ -204,7 +204,7 @@
     },
     {
       "id": "business",
-      "label": "企業極簡名片",
+      "label": "極簡名牌",
       "badgeConfig": {
         "width": 90,
         "height": 54,
@@ -280,7 +280,7 @@
           {
             "id": "f5410e3b-e721-4e9b-a767-98b5cb0fc112",
             "type": "data",
-            "content": "單位",
+            "content": "地區",
             "x": 38,
             "y": 26,
             "width": 300,
@@ -320,7 +320,7 @@
           {
             "id": "3762a331-793c-4310-a920-c6c30614c6db",
             "type": "data",
-            "content": "職稱",
+            "content": "身份",
             "x": 38,
             "y": 148,
             "width": 190,
@@ -339,16 +339,16 @@
           {
             "id": "c99aabe2-4c9a-4437-8685-aeb8e1e3e9b2",
             "type": "data",
-            "content": "編號",
+            "content": "房號",
             "x": 256,
             "y": 174,
             "width": 84,
             "height": 22,
-            "fontSize": 12,
+            "fontSize": 14,
             "fontFamily": "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif",
             "fontWeight": "normal",
             "textAlign": "right",
-            "color": "#94a3b8",
+            "color": "#4d4d4d",
             "backgroundColor": "transparent",
             "textGlowColor": "transparent",
             "overflow": "shrink",
@@ -358,10 +358,10 @@
         ]
       },
       "previewData": {
+        "地區": "台南市召會",
         "姓名": "林美華",
-        "單位": "品牌設計中心",
-        "職稱": "設計總監",
-        "編號": "002"
+        "身份": "車掌",
+        "房號": "102A"
       }
     },
     {
