@@ -21,6 +21,7 @@ import type { UpdateStateFn } from '../App.tsx';
 import BadgeSurface from './BadgeSurface.tsx';
 import { INITIAL_BADGE_CONFIG, SCALE, decodeCsvBuffer, parseSheetRows } from '../utils/badge.ts';
 import {
+  STARTER_PREVIEW_DATA,
   STARTER_TEMPLATES,
   buildStarterTemplate,
   type StarterTemplateId,
@@ -871,7 +872,7 @@ export default function Step1({ state, updateState }: Props) {
                     onClick={() => setSelectedTemplate(meta.id)}
                     className={cardBase(selectedTemplate === meta.id)}
                   >
-                    <TemplateThumb badgeConfig={config} data={null} />
+                    <TemplateThumb badgeConfig={config} data={STARTER_PREVIEW_DATA[meta.id]} />
                     <div className="min-w-0 w-full">
                       <div className="text-[11px] font-semibold text-slate-800 truncate">
                         {meta.label}

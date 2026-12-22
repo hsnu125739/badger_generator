@@ -821,6 +821,7 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
         badgeConfig={badgeConfig}
         printConfig={printConfig}
         columns={activeColumns}
+        previewData={previewData}
         selectedElement={selectedElement}
         allFontOptions={allFontOptions}
         templateMsg={templateMsg}

@@ -24,6 +24,8 @@ import {
   ArrowUpToLine,
   ArrowDownToLine,
   Check,
+  Database,
+  Type,
 } from 'lucide-react';
 import type {
   BadgeConfig,
@@ -98,6 +100,7 @@ interface Props {
   badgeConfig: BadgeConfig;
   printConfig: PrintConfig;
   columns: string[];
+  previewData: Record<string, string> | null;
   selectedElement: BadgeElement | undefined;
   allFontOptions: FontOption[];
   templateMsg: TemplateMsg;
@@ -119,6 +122,7 @@ export default function Step2Inspector({
   badgeConfig,
   printConfig,
   columns,
+  previewData,
   selectedElement,
   allFontOptions,
   templateMsg,
@@ -852,6 +856,50 @@ export default function Step2Inspector({
                       : '資料方塊'}
               </h4>
               <div className="flex items-center gap-1">
+                {(selectedElement.type === 'text' || selectedElement.type === 'data') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedElement.type === 'text') {
+                        const trimmed = selectedElement.content.trim();
+                        const matched = columns.find((col) => col === trimmed);
+                        onUpdateElement(selectedElement.id, {
+                          type: 'data',
+                          content: matched ?? selectedElement.content,
+                        });
+                      } else {
+                        const previewText =
+                          previewData !== null &&
+                          Object.prototype.hasOwnProperty.call(previewData, selectedElement.content)
+                            ? previewData[selectedElement.content]
+                            : `[${selectedElement.content}]`;
+                        onUpdateElement(selectedElement.id, {
+                          type: 'text',
+                          content: previewText,
+                        });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 rounded-md cursor-pointer transition-colors"
+                    title={
+                      selectedElement.type === 'text'
+                        ? '轉換為資料方塊（自動對應同名欄位）'
+                        : '轉換為純文字方塊（保留目前預覽文字）'
+                    }
+                    aria-label={selectedElement.type === 'text' ? '轉成資料' : '轉成文字'}
+                  >
+                    {selectedElement.type === 'text' ? (
+                      <>
+                        <Database size={13} />
+                        <span>轉成資料</span>
+                      </>
+                    ) : (
+                      <>
+                        <Type size={13} />
+                        <span>轉成文字</span>
+                      </>
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onDuplicateElement(selectedElement.id)}

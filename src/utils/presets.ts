@@ -259,6 +259,16 @@ export const STARTER_TEMPLATES: StarterTemplateMeta[] = [
   { id: 'tent-card', label: '對折立式桌牌', sizeLabel: '100×70 mm', width: 100, height: 70 },
 ];
 
+/** 供第一步模板縮圖預覽使用的示範資料（模板本體仍維持 data 欄位型別） */
+export const STARTER_PREVIEW_DATA: Record<StarterTemplateId, Record<string, string>> = {
+  conference: { 姓名: '王小明', 單位: '產品研發部', 職稱: '資深工程師', 編號: 'A-01' },
+  business: { 姓名: '林美華', 單位: '品牌設計中心', 職稱: '設計總監', 編號: '002' },
+  volunteer: { 姓名: '陳志豪', 單位: '客戶成功部', 職稱: '工作人員', 編號: '003' },
+  classic: { 姓名: '張雅婷', 單位: '資料科學組', 職稱: '主任研究員', 編號: '004' },
+  'wave-badge': { 姓名: '黃建宏', 單位: '財務管理處', 職稱: '資深專員', 編號: '005' },
+  'tent-card': { 姓名: '李思穎', 單位: '營運規劃部', 職稱: '專案經理', 編號: '006' },
+};
+
 /** 依常見中英文關鍵字智慧匹配匯入欄位，避免少於 4 欄時重複綁定同一欄位 */
 function matchColumns(columns: string[]) {
   const used = new Set<string>();
@@ -299,7 +309,7 @@ function matchColumns(columns: string[]) {
   };
 }
 
-/** 產生模板（所有色塊、線條、波浪皆為可編輯 shape 元素） */
+/** 產生模板（資料欄位恆建立為 type:'data' 以便隨時重新對應；色塊、線條、波浪皆為可編輯 shape） */
 export function buildStarterTemplate(
   id: StarterTemplateId,
   columns: string[],
@@ -308,8 +318,7 @@ export function buildStarterTemplate(
   const c = matchColumns(columns);
   const f = FONT_OPTIONS[0].value;
   const fSerif = FONT_OPTIONS[2].value;
-  const dataOrText = (field: string, fallbackText: string) =>
-    c.hasCols ? { type: 'data' as const, content: field } : { type: 'text' as const, content: fallbackText };
+  const dataField = (field: string) => ({ type: 'data' as const, content: field });
 
   const base: Omit<BadgeConfig, 'width' | 'height' | 'elements'> = {
     backgroundImage: null,
@@ -326,10 +335,10 @@ export function buildStarterTemplate(
     const hMm = 54;
     const w = wMm * SCALE;
     const h = hMm * SCALE;
-    const name = dataOrText(c.name, '王小明');
-    const org = dataOrText(c.org, '產品研發部');
-    const title = dataOrText(c.title, '資深工程師');
-    const code = dataOrText(c.code, 'A-01');
+    const name = dataField(c.name);
+    const org = dataField(c.org);
+    const title = dataField(c.title);
+    const code = dataField(c.code);
     return {
       ...base,
       width: wMm,
@@ -352,10 +361,10 @@ export function buildStarterTemplate(
     const hMm = 54;
     const w = wMm * SCALE;
     const h = hMm * SCALE;
-    const name = dataOrText(c.name, '林美華');
-    const org = dataOrText(c.org, '品牌設計中心');
-    const title = dataOrText(c.title, '設計總監');
-    const code = dataOrText(c.code, '002');
+    const name = dataField(c.name);
+    const org = dataField(c.org);
+    const title = dataField(c.title);
+    const code = dataField(c.code);
     const bgPattern = createDefaultBgPattern('dots', themeColor);
     return {
       ...base,
@@ -380,9 +389,9 @@ export function buildStarterTemplate(
     const hMm = 100;
     const w = wMm * SCALE;
     const h = hMm * SCALE;
-    const name = dataOrText(c.name, '陳志豪');
-    const org = dataOrText(c.org, '客戶成功部');
-    const title = dataOrText(c.title, '工作人員');
+    const name = dataField(c.name);
+    const org = dataField(c.org);
+    const title = dataField(c.title);
     return {
       ...base,
       width: wMm,
@@ -406,9 +415,9 @@ export function buildStarterTemplate(
     const hMm = 70;
     const w = wMm * SCALE;
     const h = hMm * SCALE;
-    const name = dataOrText(c.name, '張雅婷');
-    const org = dataOrText(c.org, '資料科學組');
-    const title = dataOrText(c.title, '主任研究員');
+    const name = dataField(c.name);
+    const org = dataField(c.org);
+    const title = dataField(c.title);
     const bgPattern = createDefaultBgPattern('paper', themeColor);
     return {
       ...base,
@@ -432,9 +441,9 @@ export function buildStarterTemplate(
     const hMm = 74;
     const w = wMm * SCALE;
     const h = hMm * SCALE;
-    const name = dataOrText(c.name, '黃建宏');
-    const org = dataOrText(c.org, '財務管理處');
-    const title = dataOrText(c.title, '資深專員');
+    const name = dataField(c.name);
+    const org = dataField(c.org);
+    const title = dataField(c.title);
     const bgPattern = createDefaultBgPattern('soft-gradient', themeColor);
     return {
       ...base,
@@ -460,8 +469,8 @@ export function buildStarterTemplate(
   const hMm = 70;
   const w = wMm * SCALE;
   const h = hMm * SCALE;
-  const name = dataOrText(c.name, '李思穎');
-  const org = dataOrText(c.org, '營運規劃部');
+  const name = dataField(c.name);
+  const org = dataField(c.org);
   return {
     ...base,
     width: wMm,

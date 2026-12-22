@@ -749,8 +749,12 @@ describe('presets and starter templates', () => {
       }
     }
 
-    // 無名單時應自動以固定文字示範，不留下空資料欄
+    // 無名單時模板的個人欄位仍應為 data 型別（方便後續匯入或重新對應），固定標語維持 text
     const demoCfg = buildStarterTemplate('conference', [], '#dc2626');
-    assert.ok(demoCfg.elements.every((el) => el.type !== 'data'));
+    const demoDataFields = demoCfg.elements
+      .filter((el) => el.type === 'data')
+      .map((el) => el.content);
+    assert.deepEqual(demoDataFields.sort(), ['單位', '姓名', '編號', '職稱']);
+    assert.ok(demoCfg.elements.some((el) => el.type === 'text' && el.content === '2026 年度交流大會'));
   });
 });
