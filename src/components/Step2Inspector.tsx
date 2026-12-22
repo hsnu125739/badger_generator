@@ -49,14 +49,11 @@ import { ensureFontLoaded, loadLocalFontFile, type FontOption } from '../utils/f
 import {
   BG_TEXTURE_PRESETS,
   SHAPE_DECO_PRESETS,
-  STARTER_TEMPLATES,
   buildBackgroundSvg,
   buildShapeDecoElements,
   buildShapeDecoThumbUri,
-  buildStarterTemplate,
   type BgTexturePreset,
   type ShapeDecoId,
-  type StarterTemplateId,
 } from '../utils/presets.ts';
 
 export type TemplateMsg = { type: 'ok' | 'err'; text: string } | null;
@@ -188,21 +185,6 @@ export default function Step2Inspector({
       tempDecoRef.current = { before: baseSnapshot, after: nextSnapshot };
     }
     onSetTemplateMsg({ type: 'ok', text: '已套用形狀裝飾（未做其他操作前可繼續切換替換）' });
-  };
-
-  const handleApplyStarterTemplate = (id: StarterTemplateId, label: string) => {
-    const hasContent =
-      badgeConfig.elements.length > 0 || badgeConfig.backgroundImage !== null;
-    if (
-      hasContent &&
-      !window.confirm(`套用「${label}」將會取代目前的設計版型（可按 Ctrl+Z 復原），確定要套用嗎？`)
-    ) {
-      return;
-    }
-    const nextConfig = buildStarterTemplate(id, columns, presetColor);
-    onCommitBadgeConfig(() => nextConfig);
-    onSelectElement(null);
-    onSetTemplateMsg({ type: 'ok', text: `已套用起手版型：${label}` });
   };
 
   const handleLayerAction = (id: string, action: LayerAction) => {
@@ -637,36 +619,6 @@ export default function Step2Inspector({
                       ))}
                     </div>
                   </div>
-                </div>
-              </details>
-
-              {/* 完整起手版型庫 */}
-              <details
-                className="rounded-lg border border-slate-200 bg-slate-50/70"
-                open={badgeConfig.elements.length === 0}
-              >
-                <summary className="px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
-                  完整起手版型（一鍵套用）
-                </summary>
-                <div className="px-3 pb-3 pt-2 border-t border-slate-200/70 grid grid-cols-2 gap-1.5">
-                  {STARTER_TEMPLATES.map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => handleApplyStarterTemplate(tpl.id, tpl.label)}
-                      className="text-left p-2 rounded-lg border border-slate-200 bg-white hover:border-indigo-400 hover:bg-indigo-50/40 transition-colors cursor-pointer"
-                    >
-                      <div className="text-[11px] font-semibold text-slate-800 truncate">
-                        {tpl.label}
-                      </div>
-                      <div className="text-[10px] text-slate-400 tabular-nums mt-0.5">
-                        {tpl.sizeLabel}
-                      </div>
-                    </button>
-                  ))}
-                  <p className="col-span-2 text-[10px] text-slate-500 leading-snug pt-0.5">
-                    套用後所有橫幅、色條與波浪皆為形狀物件，可自由改色調整；支援 Ctrl+Z 復原。
-                  </p>
                 </div>
               </details>
             </div>

@@ -346,7 +346,7 @@ function matchColumns(columns: string[]) {
   };
 }
 
-/** 產生完整起手版型（所有色塊、線條、波浪皆為可編輯 shape 元素） */
+/** 產生模板（所有色塊、線條、波浪皆為可編輯 shape 元素） */
 export function buildStarterTemplate(
   id: StarterTemplateId,
   columns: string[],

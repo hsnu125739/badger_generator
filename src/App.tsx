@@ -108,9 +108,6 @@ export default function App() {
     void ensureFontsLoaded(fontSignature.split('\n'));
   }, [state.step, fontSignature]);
 
-  const hasCurrentDesign =
-    state.badgeConfig.elements.length > 0 || state.badgeConfig.backgroundImage !== null;
-
   const steps: { num: 1 | 2 | 3; label: string }[] = [
     { num: 1, label: '匯入資料' },
     { num: 2, label: '設計名牌' },
@@ -185,13 +182,7 @@ export default function App() {
       )}
 
       <main className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
-        {state.step === 1 && (
-          <Step1
-            state={state}
-            updateState={updateState}
-            hasSavedDesign={hasCurrentDesign}
-          />
-        )}
+        {state.step === 1 && <Step1 state={state} updateState={updateState} />}
         {state.step === 2 && (
           <Step2
             state={state}

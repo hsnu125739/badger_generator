@@ -11,14 +11,64 @@ import {
   Sparkles,
   RefreshCw,
 } from 'lucide-react';
-import type { AppState } from '../types.ts';
+import type { AppState, BadgeConfig } from '../types.ts';
 import type { UpdateStateFn } from '../App.tsx';
-import { INITIAL_BADGE_CONFIG, decodeCsvBuffer, parseSheetRows } from '../utils/badge.ts';
+import BadgeSurface from './BadgeSurface.tsx';
+import { INITIAL_BADGE_CONFIG, SCALE, decodeCsvBuffer, parseSheetRows } from '../utils/badge.ts';
+import {
+  STARTER_TEMPLATES,
+  buildStarterTemplate,
+  type StarterTemplateId,
+} from '../utils/presets.ts';
 
 interface Props {
   state: AppState;
   updateState: UpdateStateFn;
-  hasSavedDesign: boolean;
+}
+
+type TemplateSelection = 'saved' | 'blank' | StarterTemplateId;
+
+const DEFAULT_TEMPLATE_COLOR = '#4f46e5';
+
+function TemplateThumb({
+  badgeConfig,
+  data,
+  boxW,
+  boxH,
+}: {
+  badgeConfig: BadgeConfig;
+  data: Record<string, string> | null;
+  boxW: number;
+  boxH: number;
+}) {
+  const fullW = badgeConfig.width * SCALE;
+  const fullH = badgeConfig.height * SCALE;
+  const scale = Math.min(boxW / fullW, boxH / fullH);
+  return (
+    <div
+      className="flex items-center justify-center rounded bg-slate-100/80 overflow-hidden shrink-0"
+      style={{ width: `${boxW + 8}px`, height: `${boxH + 8}px` }}
+    >
+      <div
+        className="shadow-xs ring-1 ring-slate-900/10 bg-white overflow-hidden"
+        style={{ width: `${fullW * scale}px`, height: `${fullH * scale}px` }}
+      >
+        <div
+          style={{
+            transform: `scale(${scale})`,
+            transformOrigin: 'top left',
+            pointerEvents: 'none',
+          }}
+        >
+          <BadgeSurface
+            badgeConfig={badgeConfig}
+            data={data}
+            missingFieldMode="bracket"
+          />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 const PREVIEW_LIMIT = 200;
@@ -51,9 +101,13 @@ function readWorkbookSheet(
   return parseSheetRows(rawRows, hasHeader);
 }
 
-export default function Step1({ state, updateState, hasSavedDesign }: Props) {
+export default function Step1({ state, updateState }: Props) {
+  const hasExistingDesign =
+    state.badgeConfig.elements.length > 0 || state.badgeConfig.backgroundImage !== null;
   const [hasHeader, setHasHeader] = useState(true);
-  const [keepDesign, setKeepDesign] = useState(true);
+  const [selectedTemplate, setSelectedTemplate] = useState<TemplateSelection>(
+    hasExistingDesign ? 'saved' : 'blank',
+  );
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -65,16 +119,22 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
   const xlsxRef = useRef<typeof XLSXType | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const hasExistingDesign =
-    state.badgeConfig.elements.length > 0 || state.badgeConfig.backgroundImage !== null;
   const hasData = state.excelData.length > 0;
+
+  const templatePreviews = useMemo(
+    () =>
+      STARTER_TEMPLATES.map((meta) => ({
+        meta,
+        config: buildStarterTemplate(meta.id, [], DEFAULT_TEMPLATE_COLOR),
+      })),
+    [],
+  );
 
   const applyParsedSheet = (
     xlsx: typeof XLSXType,
     wb: XLSXType.WorkBook,
     sheetName: string,
     headerFlag: boolean,
-    preserveDesign: boolean,
   ) => {
     const { columns, excelData } = readWorkbookSheet(xlsx, wb, sheetName, headerFlag);
     if (headerFlag && excelData.length === 0) {
@@ -82,12 +142,11 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
     }
     const allIndices = excelData.map((_, i) => i);
     setSearchQuery('');
-    updateState((prev) => ({
+    updateState({
       columns,
       excelData,
       selectedRowIndices: allIndices,
-      badgeConfig: preserveDesign ? prev.badgeConfig : INITIAL_BADGE_CONFIG,
-    }));
+    });
   };
 
   const processFile = async (file: File) => {
@@ -115,7 +174,7 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
       setFileName(file.name);
       setWorkbook(wb);
       setSelectedSheet(firstSheet);
-      applyParsedSheet(xlsx, wb, firstSheet, hasHeader, keepDesign);
+      applyParsedSheet(xlsx, wb, firstSheet, hasHeader);
     } catch (err) {
       setError(err instanceof Error ? err.message : '解析 Excel 檔案時發生錯誤');
     } finally {
@@ -145,12 +204,11 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
     setSelectedSheet('');
     setFileName('範例名單（6 筆）');
     setSearchQuery('');
-    updateState((prev) => ({
+    updateState({
       columns: SAMPLE_COLUMNS,
       excelData: SAMPLE_ROWS,
       selectedRowIndices: SAMPLE_ROWS.map((_, i) => i),
-      badgeConfig: keepDesign ? prev.badgeConfig : INITIAL_BADGE_CONFIG,
-    }));
+    });
   };
 
   const handleSheetChange = (sheetName: string) => {
@@ -158,7 +216,7 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
     if (!workbook || !xlsxRef.current) return;
     setError(null);
     try {
-      applyParsedSheet(xlsxRef.current, workbook, sheetName, hasHeader, true);
+      applyParsedSheet(xlsxRef.current, workbook, sheetName, hasHeader);
     } catch (err) {
       setError(err instanceof Error ? err.message : '切換工作表時發生錯誤');
     }
@@ -169,7 +227,7 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
     if (!workbook || !selectedSheet || !xlsxRef.current) return;
     setError(null);
     try {
-      applyParsedSheet(xlsxRef.current, workbook, selectedSheet, checked, true);
+      applyParsedSheet(xlsxRef.current, workbook, selectedSheet, checked);
     } catch (err) {
       setError(err instanceof Error ? err.message : '重新解析標題列時發生錯誤');
     }
@@ -230,11 +288,132 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
   }, [state.badgeConfig.elements, state.columns]);
 
   const handleProceed = () => {
-    if (!keepDesign && hasExistingDesign) {
+    if (selectedTemplate === 'saved') {
+      updateState({ step: 2 });
+    } else if (selectedTemplate === 'blank') {
       updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: 2 });
     } else {
-      updateState({ step: 2 });
+      updateState({
+        badgeConfig: buildStarterTemplate(
+          selectedTemplate,
+          state.columns,
+          DEFAULT_TEMPLATE_COLOR,
+        ),
+        step: 2,
+      });
     }
+  };
+
+  const renderTemplatePicker = (compact: boolean) => {
+    const boxW = compact ? 68 : 96;
+    const boxH = compact ? 44 : 60;
+    const cardBase = (active: boolean) =>
+      `group flex flex-col items-center gap-1.5 rounded-xl border p-2 transition-colors cursor-pointer text-center shrink-0 ${
+        active
+          ? 'border-indigo-500 bg-indigo-50/60 ring-1 ring-indigo-500'
+          : 'border-slate-200 bg-white hover:border-indigo-300 hover:bg-slate-50'
+      }`;
+
+    return (
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-slate-700 tracking-wide">
+            選擇模板
+          </h3>
+          <span className="text-[11px] text-slate-400">
+            按「{hasData ? '下一步' : '進入設計'}」後依名單欄位自動套用
+          </span>
+        </div>
+        <div
+          role="radiogroup"
+          aria-label="選擇模板"
+          className={
+            compact
+              ? 'flex gap-2 overflow-x-auto thin-scroll pb-1'
+              : 'grid grid-cols-2 sm:grid-cols-4 gap-2.5'
+          }
+        >
+          {hasExistingDesign && (
+            <button
+              type="button"
+              role="radio"
+              aria-checked={selectedTemplate === 'saved'}
+              onClick={() => setSelectedTemplate('saved')}
+              className={cardBase(selectedTemplate === 'saved')}
+            >
+              <TemplateThumb
+                badgeConfig={state.badgeConfig}
+                data={state.excelData[0] ?? null}
+                boxW={boxW}
+                boxH={boxH}
+              />
+              <div className="min-w-0 w-full">
+                <div className="text-[11px] font-semibold text-slate-800 truncate">
+                  繼續上次設計
+                </div>
+                <div className="text-[10px] text-slate-400 tabular-nums">
+                  {state.badgeConfig.width}×{state.badgeConfig.height} mm
+                </div>
+              </div>
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="radio"
+            aria-checked={selectedTemplate === 'blank'}
+            onClick={() => setSelectedTemplate('blank')}
+            className={cardBase(selectedTemplate === 'blank')}
+          >
+            <div
+              className="flex items-center justify-center rounded bg-slate-100/80 shrink-0"
+              style={{ width: `${boxW + 8}px`, height: `${boxH + 8}px` }}
+            >
+              <div
+                className="bg-white border border-dashed border-slate-300 rounded-[2px] flex items-center justify-center text-[10px] text-slate-400"
+                style={{ width: `${boxW}px`, height: `${boxH}px` }}
+              >
+                空白
+              </div>
+            </div>
+            <div className="min-w-0 w-full">
+              <div className="text-[11px] font-semibold text-slate-800 truncate">
+                空白
+              </div>
+              <div className="text-[10px] text-slate-400 tabular-nums">
+                90×54 mm
+              </div>
+            </div>
+          </button>
+
+          {templatePreviews.map(({ meta, config }) => (
+            <button
+              key={meta.id}
+              type="button"
+              role="radio"
+              aria-checked={selectedTemplate === meta.id}
+              onClick={() => setSelectedTemplate(meta.id)}
+              className={cardBase(selectedTemplate === meta.id)}
+            >
+              <TemplateThumb
+                badgeConfig={config}
+                data={null}
+                boxW={boxW}
+                boxH={boxH}
+              />
+              <div className="min-w-0 w-full">
+                <div className="text-[11px] font-semibold text-slate-800 truncate">
+                  {meta.label}
+                </div>
+                <div className="text-[10px] text-slate-400 tabular-nums">
+                  {meta.sizeLabel}
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
   };
 
   const hiddenFileInput = (
@@ -254,9 +433,9 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
       {hiddenFileInput}
 
       {!hasData ? (
-        /* 空狀態：聚焦上傳、隱私說明與快速體驗 */
+        /* 空狀態：聚焦上傳、模板選擇、隱私說明與快速體驗 */
         <div className="flex-1 flex items-center justify-center py-4">
-          <div className="max-w-xl w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-5">
+          <div className="max-w-3xl w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-5">
             <div className="space-y-1">
               <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
                 匯入名牌資料
@@ -322,17 +501,9 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
               </button>
             </div>
 
-            {hasExistingDesign && (
-              <label className="flex items-center gap-2 px-3.5 py-2.5 border border-indigo-200 bg-indigo-50/60 rounded-lg cursor-pointer text-sm text-indigo-900">
-                <input
-                  type="checkbox"
-                  checked={keepDesign}
-                  onChange={(e) => setKeepDesign(e.target.checked)}
-                  className="w-4 h-4 accent-indigo-600 rounded"
-                />
-                <span className="font-medium">保留目前設計版型，僅更換名單</span>
-              </label>
-            )}
+            <div className="pt-2 border-t border-slate-100">
+              {renderTemplatePicker(false)}
+            </div>
 
             {error && (
               <div
@@ -352,10 +523,14 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
             <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2 border-t border-slate-100">
               <button
                 type="button"
-                onClick={() => updateState({ step: 2 })}
+                onClick={handleProceed}
                 className="w-full sm:w-auto px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-300 bg-white hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
               >
-                {hasSavedDesign ? '使用暫存設計進入編輯' : '略過匯入，直接設計'}
+                {selectedTemplate === 'saved'
+                  ? '繼續上次設計'
+                  : selectedTemplate === 'blank'
+                    ? '略過匯入，以空白開始'
+                    : '略過匯入，套用模板設計'}
               </button>
 
               <button
@@ -429,19 +604,9 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
             </div>
           </div>
 
-          {hasExistingDesign && (
-            <label className="flex items-center gap-2 px-3.5 py-2 border border-indigo-200 bg-indigo-50/70 rounded-lg cursor-pointer text-xs text-indigo-900 shrink-0">
-              <input
-                type="checkbox"
-                checked={keepDesign}
-                onChange={(e) => setKeepDesign(e.target.checked)}
-                className="w-3.5 h-3.5 accent-indigo-600 rounded"
-              />
-              <span className="font-medium">
-                保留目前設計版型（取消勾選後按「下一步」將清空版型重新設計）
-              </span>
-            </label>
-          )}
+          <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 shrink-0">
+            {renderTemplatePicker(true)}
+          </div>
 
           {error && (
             <div role="alert" className="flex items-center gap-2 text-red-700 bg-red-50 border border-red-200 px-3.5 py-2.5 rounded-lg text-sm shrink-0">
@@ -450,7 +615,7 @@ export default function Step1({ state, updateState, hasSavedDesign }: Props) {
             </div>
           )}
 
-          {missingColumns.length > 0 && keepDesign && (
+          {missingColumns.length > 0 && selectedTemplate === 'saved' && (
             <div role="alert" className="flex items-start gap-2 text-amber-800 bg-amber-50 border border-amber-200 px-3.5 py-2.5 rounded-lg text-xs sm:text-sm shrink-0">
               <AlertTriangle size={17} className="shrink-0 mt-0.5" />
               <span>
