@@ -375,6 +375,17 @@ describe('parseTemplateJson', () => {
     assert.equal(parsed.printConfig?.marginTop, undefined);
   });
 
+  it('夾限 extraBlankBadges 於 0..500 並向下取整', () => {
+    const make = (extraBlankBadges: number) =>
+      parseTemplateJson({
+        badgeConfig: { width: 90, height: 54, elements: [] },
+        printConfig: { extraBlankBadges },
+      }).printConfig?.extraBlankBadges;
+    assert.equal(make(999), 500);
+    assert.equal(make(-3), 0);
+    assert.equal(make(4.8), 4);
+  });
+
   it('去重重複 el.id、限制圖片尺寸比例為正數並以 bgPattern 重建缺失背景圖', () => {
     const parsed = parseTemplateJson({
       version: 1,
@@ -505,6 +516,48 @@ describe('getCropMarkSegments', () => {
     for (const s of narrow) {
       assert.ok(s.x1 >= 0 && s.x2 >= 0 && s.y1 >= 0 && s.y2 >= 0, `negative seg: ${JSON.stringify(s)}`);
     }
+  });
+
+  it('傳入 pageWidth/pageHeight 時裁切右／下窄邊界線段並略過完全紙外標記', () => {
+    const pageW = 102;
+    const pageH = 66;
+    const segs = getCropMarkSegments(1, 1, 10, 10, 90, 54, 0, 0, 3, 1, pageW, pageH);
+    for (const s of segs) {
+      assert.ok(s.x1 >= 0 && s.x1 <= pageW && s.x2 >= 0 && s.x2 <= pageW, `out of x: ${JSON.stringify(s)}`);
+      assert.ok(s.y1 >= 0 && s.y1 <= pageH && s.y2 >= 0 && s.y2 <= pageH, `out of y: ${JSON.stringify(s)}`);
+    }
+    // 右緣 (100..102) 的水平裁切線應被夾至 x2=102；下緣 (64..66) 的垂直裁切線應被夾至 y2=66
+    const rightHoriz = segs.filter(
+      (s) => Math.abs(s.y1 - s.y2) < 1e-6 && Math.max(s.x1, s.x2) > 100,
+    );
+    assert.ok(rightHoriz.length === 2);
+    assert.ok(rightHoriz.every((s) => s.x1 === 101 && s.x2 === 102));
+    const bottomVert = segs.filter(
+      (s) => Math.abs(s.x1 - s.x2) < 1e-6 && Math.max(s.y1, s.y2) > 64,
+    );
+    assert.ok(bottomVert.length === 2);
+    assert.ok(bottomVert.every((s) => s.y1 === 65 && s.y2 === 66));
+
+    // 完全位於紙外（marginRight=0, marginBottom=0, gap=1）不應沿紙緣產生假線段
+    const flush = getCropMarkSegments(1, 1, 10, 10, 90, 54, 0, 0, 3, 1, 100, 64);
+    assert.equal(
+      flush.some((s) => Math.abs(s.y1 - s.y2) < 1e-6 && Math.max(s.x1, s.x2) > 100),
+      false,
+    );
+    assert.equal(
+      flush.some((s) => Math.abs(s.x1 - s.x2) < 1e-6 && Math.max(s.y1, s.y2) > 64),
+      false,
+    );
+    // 右上／左下退回紙內的垂直／水平標記（貼齊紙緣 x=100 或 y=64）應保留，紙外水平／垂直假線段不應出現
+    assert.equal(
+      flush.some((s) => Math.abs(s.x1 - 100) < 1e-6 && Math.abs(s.x2 - 100) < 1e-6 && Math.max(s.y1, s.y2) <= 10),
+      true,
+    );
+    assert.equal(
+      flush.some((s) => Math.abs(s.y1 - 64) < 1e-6 && Math.abs(s.y2 - 64) < 1e-6 && Math.max(s.x1, s.x2) <= 10),
+      true,
+    );
+    assert.equal(flush.length, 4);
   });
 });
 

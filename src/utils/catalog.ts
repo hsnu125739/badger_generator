@@ -311,21 +311,50 @@ export function instantiateShapeDeco(
     }));
 }
 
-export function saveCatalogDraft(catalog: CatalogData): void {
-  localStorage.setItem(CATALOG_DRAFT_KEY, JSON.stringify(catalog));
+export interface CatalogDraftLoadResult {
+  data: CatalogData | null;
+  baseSha: string | null;
+  corrupted: boolean;
+}
+
+export interface PublishCatalogResult {
+  commitUrl?: string;
+  sha?: string | null;
+  commitSha?: string;
+  conflict?: boolean;
+  remoteSha?: string | null;
+  error?: string;
+}
+
+export function saveCatalogDraft(catalog: CatalogData, baseSha?: string | null): void {
+  const payload = baseSha !== undefined ? { ...catalog, baseSha } : catalog;
+  localStorage.setItem(CATALOG_DRAFT_KEY, JSON.stringify(payload));
 }
 
 export function clearCatalogDraft(): void {
   localStorage.removeItem(CATALOG_DRAFT_KEY);
 }
 
-export function loadCatalogDraft(): CatalogData | null {
+export function loadCatalogDraft(): CatalogDraftLoadResult {
+  let raw: string | null;
   try {
-    const raw = localStorage.getItem(CATALOG_DRAFT_KEY);
-    if (!raw) return null;
-    return parseCatalogJson(JSON.parse(raw));
+    raw = localStorage.getItem(CATALOG_DRAFT_KEY);
   } catch {
-    return null;
+    return { data: null, baseSha: null, corrupted: false };
+  }
+  if (!raw) return { data: null, baseSha: null, corrupted: false };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const data = parseCatalogJson(parsed);
+    const baseSha =
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      typeof (parsed as Record<string, unknown>).baseSha === 'string'
+        ? ((parsed as Record<string, unknown>).baseSha as string)
+        : null;
+    return { data, baseSha, corrupted: false };
+  } catch {
+    return { data: null, baseSha: null, corrupted: true };
   }
 }
 
@@ -342,6 +371,76 @@ export function setCatalogPublishEndpoint(url: string): void {
   const trimmed = url.trim();
   if (trimmed) localStorage.setItem(CATALOG_ENDPOINT_KEY, trimmed);
   else localStorage.removeItem(CATALOG_ENDPOINT_KEY);
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+/** 管理模式優先透過 GAS doGet 讀取即時 GitHub 內容與 blob sha（避開 Fastly CDN 快取延遲） */
+export async function fetchAdminCatalogWithSha(
+  throwOnError = false,
+): Promise<{ catalog: CatalogData; sha: string | null }> {
+  const endpoint = getCatalogPublishEndpoint();
+  let lastError = '無法載入線上正式版目錄，請確認網路連線後再試（已保留目前草稿）';
+
+  if (endpoint) {
+    try {
+      const sep = endpoint.includes('?') ? '&' : '?';
+      const res = await fetchWithTimeout(
+        `${endpoint}${sep}t=${Date.now()}`,
+        { method: 'GET', cache: 'no-store' },
+        15000,
+      );
+      if (res.ok) {
+        const parsed = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          sha?: string | null;
+          catalog?: unknown;
+        };
+        if (parsed.ok && 'catalog' in parsed) {
+          if (parsed.catalog === null) {
+            return { catalog: buildDefaultCatalog(), sha: null };
+          }
+          return {
+            catalog: parseCatalogJson(parsed.catalog),
+            sha: typeof parsed.sha === 'string' ? parsed.sha : null,
+          };
+        }
+        // 相容尚未重新部署新版 doGet 的既有 GAS 端點（僅回傳 { ok: true, target, tokenConfigured }）
+        if (parsed.ok && !('catalog' in parsed)) {
+          const fallback = await fetchRemoteCatalog(true, throwOnError);
+          return { catalog: fallback, sha: null };
+        }
+        if (parsed.error) lastError = parsed.error;
+      } else {
+        lastError = `讀取線上目錄失敗（HTTP ${res.status}）`;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        lastError = '讀取線上目錄逾時（15 秒），請稍後再試（已保留目前草稿）';
+      } else if (err instanceof Error && err.message) {
+        lastError = err.message;
+      }
+    }
+  }
+
+  if (throwOnError) {
+    throw new Error(lastError);
+  }
+  const fallback = await fetchRemoteCatalog(false, false);
+  return { catalog: fallback, sha: null };
 }
 
 /** 從遠端載入正式目錄（管理模式優先讀 GitHub Raw 避免等待 Pages 重建，一般訪客讀同源 ./catalog.json） */
@@ -369,29 +468,65 @@ export async function fetchRemoteCatalog(
   return buildDefaultCatalog();
 }
 
-/** 透過 GAS 代理發布 catalog.json 至 GitHub（使用 text/plain 避開 CORS preflight） */
+/** 透過 GAS 代理發布 catalog.json 至 GitHub（使用 text/plain 避開 CORS preflight，支援 baseSha 樂觀鎖） */
 export async function publishCatalogToGas(
   endpoint: string,
   catalog: CatalogData,
-): Promise<{ commitUrl?: string }> {
+  baseSha?: string | null,
+): Promise<PublishCatalogResult> {
   const trimmed = endpoint.trim();
   if (!trimmed) {
     throw new Error('尚未設定 GAS 發布網址');
   }
-  const res = await fetch(trimmed, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(catalog),
-  });
-  const text = await res.text();
-  let parsed: { ok?: boolean; error?: string; commitUrl?: string };
+  const body =
+    baseSha !== undefined ? JSON.stringify({ ...catalog, baseSha }) : JSON.stringify(catalog);
+  let res: Response;
   try {
-    parsed = JSON.parse(text) as { ok?: boolean; error?: string; commitUrl?: string };
+    res = await fetchWithTimeout(
+      trimmed,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body,
+      },
+      25000,
+    );
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('發布請求逾時（25 秒），請稍後點「還原線上版」確認是否已寫入成功。');
+    }
+    throw err;
+  }
+  const text = await res.text();
+  let parsed: {
+    ok?: boolean;
+    error?: string;
+    commitUrl?: string;
+    sha?: string | null;
+    commitSha?: string;
+    conflict?: boolean;
+    remoteSha?: string | null;
+  };
+  try {
+    parsed = JSON.parse(text) as typeof parsed;
   } catch {
     throw new Error(`GAS 回應格式異常（HTTP ${res.status}）`);
+  }
+  if (parsed.conflict) {
+    return {
+      conflict: true,
+      remoteSha: typeof parsed.remoteSha === 'string' ? parsed.remoteSha : null,
+      error:
+        parsed.error ||
+        '線上目錄已被其他人更新，請先點「還原線上版」載入最新版本後再重新套用修改',
+    };
   }
   if (!res.ok || !parsed.ok) {
     throw new Error(parsed.error || `發布失敗（HTTP ${res.status}）`);
   }
-  return { commitUrl: parsed.commitUrl };
+  return {
+    commitUrl: parsed.commitUrl,
+    sha: typeof parsed.sha === 'string' ? parsed.sha : null,
+    commitSha: parsed.commitSha,
+  };
 }

@@ -46,11 +46,36 @@ interface Props {
   onChangeEditingTarget: (next: AdminEditTarget) => void;
   onRenamePreviewField: (oldKey: string, newKey: string) => void;
   onSaveEditingTarget: () => boolean;
+  onCancelEdit?: () => void;
   onStartSaveCurrentAsTemplate: () => void;
-  onRestoreRemote: () => Promise<void>;
+  onRestoreRemote: () => Promise<boolean>;
   onRestoreBuiltin: () => void;
-  onPublished: (publishedRev: number) => boolean;
+  getBaseSha: () => string | null;
+  onPublished: (publishedRev: number, nextSha?: string | null) => boolean;
   onExitAdmin: () => void;
+}
+
+function arePreviewDataEqual(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keysA = Object.keys(a).sort();
+  const keysB = Object.keys(b).sort();
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k, i) => k === keysB[i] && a[k] === b[k]);
+}
+
+function normalizeDecoShapesForCompare(badgeConfig: BadgeConfig): string {
+  const shapes = badgeConfig.elements
+    .filter((el) => el.type === 'shape')
+    .map((el, index) => ({ el, index }))
+    .sort((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.index - b.index)
+    .map(({ el }, idx) => {
+      const { id: _id, decoId: _decoId, ...rest } = el;
+      return { ...rest, zIndex: idx + 1 };
+    });
+  return JSON.stringify({
+    width: badgeConfig.width,
+    height: badgeConfig.height,
+    elements: shapes,
+  });
 }
 
 function PreviewFieldItem({
@@ -131,12 +156,22 @@ export default function AdminBar({
   onChangeEditingTarget,
   onRenamePreviewField,
   onSaveEditingTarget,
+  onCancelEdit,
   onStartSaveCurrentAsTemplate,
   onRestoreRemote,
   onRestoreBuiltin,
+  getBaseSha,
   onPublished,
   onExitAdmin,
 }: Props) {
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const [previewOpen, setPreviewOpen] = useState(false);
   const [endpointOpen, setEndpointOpen] = useState(false);
   const [endpointInput, setEndpointInput] = useState(getCatalogPublishEndpoint);
@@ -147,6 +182,10 @@ export default function AdminBar({
     text: string;
     link?: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (step !== 2) setPreviewOpen(false);
+  }, [step]);
 
   const syncedPreviewData = useMemo(() => {
     if (editingTarget?.kind !== 'template') return {};
@@ -159,7 +198,44 @@ export default function AdminBar({
     [badgeConfig.elements],
   );
 
+  // 直接與目錄已存版本比對，推導目前編輯對象是否有尚未套用至草稿的變更（不額外增設 state）
+  const hasUnsavedTargetChanges = useMemo(() => {
+    if (!editingTarget) return false;
+    if (editingTarget.kind === 'template') {
+      if (!editingTarget.id) return true;
+      const saved = catalog.templates.find((t) => t.id === editingTarget.id);
+      if (!saved) return true;
+      const savedPreview = syncPreviewDataForConfig(saved.badgeConfig, saved.previewData);
+      return (
+        editingTarget.label.trim() !== saved.label.trim() ||
+        !arePreviewDataEqual(syncedPreviewData, savedPreview) ||
+        JSON.stringify(badgeConfig) !== JSON.stringify(saved.badgeConfig)
+      );
+    }
+    const saved = catalog.shapeDecos.find((d) => d.id === editingTarget.id);
+    if (!saved) return true;
+    const savedAsCfg: BadgeConfig = {
+      ...badgeConfig,
+      width: saved.baseWidth,
+      height: saved.baseHeight,
+      elements: saved.elements,
+    };
+    return (
+      editingTarget.label.trim() !== saved.label.trim() ||
+      normalizeDecoShapesForCompare(badgeConfig) !== normalizeDecoShapesForCompare(savedAsCfg)
+    );
+  }, [badgeConfig, catalog, editingTarget, syncedPreviewData]);
+
+  const confirmUnsavedTarget = (): boolean => {
+    if (!editingTarget || !hasUnsavedTargetChanges) return true;
+    const actionLabel = editingTarget.kind === 'template' ? '儲存模板' : '更新裝飾';
+    return window.confirm(
+      `目前編輯中的對象尚未按「${actionLabel}」，本次操作將不包含畫布上尚未儲存的變更。確定要繼續嗎？`,
+    );
+  };
+
   const handlePublish = async () => {
+    if (!confirmUnsavedTarget()) return;
     const endpoint = getCatalogPublishEndpoint();
     if (!endpoint) {
       setEndpointOpen(true);
@@ -173,26 +249,39 @@ export default function AdminBar({
     setPublishing(true);
     setNotice(null);
     try {
-      const res = await publishCatalogToGas(endpoint, catalog);
-      const cleared = onPublished(revAtStart);
+      const knownBaseSha = getBaseSha();
+      const res = await publishCatalogToGas(endpoint, catalog, knownBaseSha ?? undefined);
+      if (!mountedRef.current) return;
+      if (res.conflict) {
+        setNotice({
+          type: 'err',
+          text:
+            res.error ||
+            '線上目錄已被其他人更新，請先點「還原線上版」載入最新版本後再重新套用修改',
+        });
+        return;
+      }
+      const cleared = onPublished(revAtStart, res.sha ?? null);
       setNotice({
         type: 'ok',
         text: cleared
-          ? '已發布至 GitHub（Pages 約 30–60 秒自動生效）'
+          ? '已發布至 GitHub（約 1–3 分鐘，含建置與快取更新）'
           : '先前版本已發布至 GitHub，但發布期間有新修改尚未發布，請再按一次「儲存發布」。',
         link: res.commitUrl,
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       setNotice({
         type: 'err',
         text: err instanceof Error ? err.message : '發布失敗',
       });
     } finally {
-      setPublishing(false);
+      if (mountedRef.current) setPublishing(false);
     }
   };
 
   const handleDownloadJson = () => {
+    if (!confirmUnsavedTarget()) return;
     const blob = new Blob([`${JSON.stringify(catalog, null, 2)}\n`], {
       type: 'application/json',
     });
@@ -235,37 +324,44 @@ export default function AdminBar({
                 placeholder="輸入模板名稱"
                 className="w-32 sm:w-40 h-6 px-2 text-xs border border-amber-300 rounded bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400"
               />
-              <button
-                type="button"
-                onClick={() => setPreviewOpen((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2 h-6 rounded text-[11px] font-medium border cursor-pointer transition-colors ${
-                  previewOpen
-                    ? 'bg-amber-600 text-white border-amber-600'
-                    : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
-                }`}
-              >
-                <SlidersHorizontal size={11} />
-                <span>示範資料 ({previewKeys.length})</span>
-              </button>
-              <button
-                type="button"
-                disabled={catalogLoading}
-                onClick={() => {
-                  if (onSaveEditingTarget()) {
-                    setPreviewOpen(false);
-                    setNotice({ type: 'ok', text: `已儲存模板「${editingTarget.label.trim() || '未命名模板'}」至草稿` });
-                  }
-                }}
-                className="inline-flex items-center gap-1 px-2.5 h-6 rounded bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold cursor-pointer"
-              >
-                <Save size={11} />
-                <span>儲存模板</span>
-              </button>
+              {step === 2 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2 h-6 rounded text-[11px] font-medium border cursor-pointer transition-colors ${
+                      previewOpen
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                    }`}
+                  >
+                    <SlidersHorizontal size={11} />
+                    <span>示範資料 ({previewKeys.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={catalogLoading}
+                    onClick={() => {
+                      if (onSaveEditingTarget()) {
+                        setPreviewOpen(false);
+                        setNotice({ type: 'ok', text: `已儲存模板「${editingTarget.label.trim() || '未命名模板'}」至草稿` });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 h-6 rounded bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold cursor-pointer"
+                  >
+                    <Save size={11} />
+                    <span>儲存模板</span>
+                  </button>
+                </>
+              ) : (
+                <span className="text-[11px] text-amber-700 px-1">請切回步驟 2 編輯此對象</span>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   setPreviewOpen(false);
-                  onChangeEditingTarget(null);
+                  if (onCancelEdit) onCancelEdit();
+                  else onChangeEditingTarget(null);
                 }}
                 className="inline-flex items-center gap-0.5 px-1.5 h-6 rounded text-slate-600 hover:bg-slate-100 cursor-pointer"
               >
@@ -288,26 +384,33 @@ export default function AdminBar({
                 placeholder="輸入裝飾名稱"
                 className="w-28 sm:w-36 h-6 px-2 text-xs border border-amber-300 rounded bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400"
               />
+              {step === 2 ? (
+                <button
+                  type="button"
+                  disabled={shapeCount === 0 || catalogLoading}
+                  onClick={() => {
+                    if (onSaveEditingTarget()) {
+                      setNotice({ type: 'ok', text: `已更新形狀裝飾「${editingTarget.label.trim() || '自訂裝飾'}」` });
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 h-6 rounded font-semibold ${
+                    shapeCount === 0 || catalogLoading
+                      ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                      : 'bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer'
+                  }`}
+                >
+                  <Save size={11} />
+                  <span>更新裝飾（打包 {shapeCount} 個形狀）</span>
+                </button>
+              ) : (
+                <span className="text-[11px] text-amber-700 px-1">請切回步驟 2 編輯此對象</span>
+              )}
               <button
                 type="button"
-                disabled={shapeCount === 0 || catalogLoading}
                 onClick={() => {
-                  if (onSaveEditingTarget()) {
-                    setNotice({ type: 'ok', text: `已更新形狀裝飾「${editingTarget.label.trim() || '自訂裝飾'}」` });
-                  }
+                  if (onCancelEdit) onCancelEdit();
+                  else onChangeEditingTarget(null);
                 }}
-                className={`inline-flex items-center gap-1 px-2.5 h-6 rounded font-semibold ${
-                  shapeCount === 0 || catalogLoading
-                    ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                    : 'bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer'
-                }`}
-              >
-                <Save size={11} />
-                <span>更新裝飾（打包 {shapeCount} 個形狀）</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeEditingTarget(null)}
                 className="inline-flex items-center gap-0.5 px-1.5 h-6 rounded text-slate-600 hover:bg-slate-100 cursor-pointer"
               >
                 <X size={12} />
@@ -378,15 +481,17 @@ export default function AdminBar({
               setRestoring(true);
               setNotice(null);
               try {
-                await onRestoreRemote();
+                const applied = await onRestoreRemote();
+                if (!mountedRef.current || !applied) return;
                 setNotice({ type: 'ok', text: '已還原為線上正式版目錄' });
               } catch (err) {
+                if (!mountedRef.current) return;
                 setNotice({
                   type: 'err',
                   text: err instanceof Error ? err.message : '還原線上正式版目錄失敗，已保留目前草稿',
                 });
               } finally {
-                setRestoring(false);
+                if (mountedRef.current) setRestoring(false);
               }
             }}
             title="放棄草稿並載入線上正式版"
@@ -412,8 +517,9 @@ export default function AdminBar({
 
           <button
             type="button"
+            disabled={publishing || restoring}
             onClick={onExitAdmin}
-            className="inline-flex items-center gap-1 px-2 h-7 rounded-md text-amber-800 hover:bg-amber-200/70 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 h-7 rounded-md text-amber-800 hover:bg-amber-200/70 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
           >
             <LogOut size={12} />
             <span>退出</span>
@@ -421,8 +527,8 @@ export default function AdminBar({
         </div>
       </div>
 
-      {/* 模板示範資料編輯抽屜 */}
-      {previewOpen && editingTarget?.kind === 'template' && (
+      {/* 模板示範資料編輯抽屜（僅於步驟 2 顯示，避免在其他步驟誤改斷名牌欄位） */}
+      {previewOpen && step === 2 && editingTarget?.kind === 'template' && (
         <div className="px-3 sm:px-5 py-2.5 bg-white border-t border-amber-200 flex flex-wrap items-center gap-3 text-xs">
           <span className="font-semibold text-slate-700 shrink-0">縮圖與預覽示範資料：</span>
           {previewKeys.length === 0 ? (

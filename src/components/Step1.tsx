@@ -36,6 +36,7 @@ interface Props {
   onAdminDeleteTemplate?: (id: string) => void;
   onAdminMoveTemplate?: (id: string, dir: -1 | 1) => void;
   onClearEditingTarget?: () => void;
+  proceedHandlerRef?: React.MutableRefObject<((targetStep: 2 | 3) => boolean) | null>;
 }
 
 type TemplateSelection = 'saved' | 'blank' | string;
@@ -121,6 +122,7 @@ export default function Step1({
   onAdminDeleteTemplate,
   onAdminMoveTemplate,
   onClearEditingTarget,
+  proceedHandlerRef,
 }: Props) {
   const hasExistingDesign =
     state.badgeConfig.elements.length > 0 || state.badgeConfig.backgroundImage !== null;
@@ -146,6 +148,15 @@ export default function Step1({
   const templateRowRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const parseSeqRef = useRef(0);
+  const prevStepRef = useRef(state.step);
+
+  // 常駐掛載下，從步驟 2/3 返回步驟 1 且已有設計時切回「繼續上次設計」，避免下一步誤覆蓋
+  useEffect(() => {
+    if (prevStepRef.current !== 1 && state.step === 1 && hasExistingDesign) {
+      setSelectedTemplate('saved');
+    }
+    prevStepRef.current = state.step;
+  }, [state.step, hasExistingDesign]);
 
   const clearColToast = useCallback(() => {
     if (toastTimerRef.current !== null) {
@@ -190,9 +201,10 @@ export default function Step1({
     () => state.columns.filter((col) => !excludedSet.has(col)),
     [state.columns, excludedSet],
   );
-  // 「繼續上次設計」縮圖預覽須排除停用欄位，避免顯示已停用個資
+  // 「繼續上次設計」縮圖預覽改取首筆已勾選列，並排除停用欄位避免顯示已停用個資
   const previewRow = useMemo(() => {
-    const first = state.excelData[0];
+    const first =
+      state.selectedRowIndices.length > 0 ? state.excelData[state.selectedRowIndices[0]] : null;
     if (!first) return null;
     if (excludedSet.size === 0) return first;
     const filtered: Record<string, string> = {};
@@ -200,7 +212,7 @@ export default function Step1({
       filtered[col] = first[col] ?? '';
     }
     return filtered;
-  }, [state.excelData, activeColumns, excludedSet]);
+  }, [state.excelData, state.selectedRowIndices, activeColumns, excludedSet]);
 
   const toggleColumn = (col: string) => {
     const isExcluded = excludedSet.has(col);
@@ -257,7 +269,9 @@ export default function Step1({
       const newDataRowIndices = rows.map((_, i) => i).filter((i) => i !== nextHeaderIdx);
       nextSelected = newDataRowIndices
         .map((sIdx, dIdx) =>
-          selectedSheetRows.has(sIdx) || sIdx === prevHeaderIdx ? dIdx : -1,
+          selectedSheetRows.has(sIdx) || (nextHeaderIdx === null && sIdx === prevHeaderIdx)
+            ? dIdx
+            : -1,
         )
         .filter((v) => v >= 0);
     } else {
@@ -518,24 +532,47 @@ export default function Step1({
     return Array.from(missing);
   }, [state.badgeConfig.elements, state.columns.length, activeColumns]);
 
-  const handleProceed = () => {
-    onClearEditingTarget?.();
-    if (selectedTemplate === 'saved') {
-      updateState({ step: 2 });
-    } else if (selectedTemplate === 'blank') {
-      updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: 2 });
-    } else {
-      const tpl = templates.find((t) => t.id === selectedTemplate);
-      if (!tpl) {
-        updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: 2 });
-        return;
+  const handleProceed = useCallback(
+    (targetStep: 2 | 3 = 2): boolean => {
+      if (state.excelData.length > 0 && state.selectedRowIndices.length === 0) {
+        setError('請至少勾選一筆要製作的名單，或清除名單改為略過匯入');
+        return false;
       }
-      updateState({
-        badgeConfig: applyTemplateWithColumns(tpl, activeColumns),
-        step: 2,
-      });
-    }
-  };
+      setError(null);
+      if (selectedTemplate === 'saved') {
+        updateState({ step: targetStep });
+      } else if (selectedTemplate === 'blank') {
+        onClearEditingTarget?.();
+        updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: targetStep });
+      } else {
+        onClearEditingTarget?.();
+        const tpl = templates.find((t) => t.id === selectedTemplate);
+        updateState({
+          badgeConfig: tpl ? applyTemplateWithColumns(tpl, activeColumns) : INITIAL_BADGE_CONFIG,
+          step: targetStep,
+        });
+      }
+      return true;
+    },
+    [
+      state.excelData.length,
+      state.selectedRowIndices.length,
+      selectedTemplate,
+      updateState,
+      onClearEditingTarget,
+      templates,
+      activeColumns,
+    ],
+  );
+
+  // 註冊最新 handleProceed 供頂部步驟導覽直跳步驟 2/3 時共用相同防呆與套用邏輯
+  useEffect(() => {
+    if (!proceedHandlerRef) return;
+    proceedHandlerRef.current = handleProceed;
+    return () => {
+      proceedHandlerRef.current = null;
+    };
+  }, [proceedHandlerRef, handleProceed]);
 
   const cardBase = (active: boolean) =>
     `flex flex-col items-center gap-1.5 rounded-xl border p-2 transition-colors cursor-pointer text-center shrink-0 w-[124px] ${
@@ -920,7 +957,7 @@ export default function Step1({
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-slate-700 tracking-wide">選擇模板</h3>
               <span className="text-[11px] text-slate-400">
-                按「{hasData ? '下一步' : '進入設計'}」後依名單欄位自動套用
+                {hasData ? '按「下一步」後依名單欄位自動套用' : '按「略過匯入」後依所選模板開始'}
               </span>
             </div>
 
@@ -1133,7 +1170,7 @@ export default function Step1({
                 <>
                   <button
                     type="button"
-                    onClick={handleProceed}
+                    onClick={() => handleProceed(2)}
                     className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 bg-white hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
                   >
                     {selectedTemplate === 'saved'
@@ -1154,7 +1191,7 @@ export default function Step1({
               ) : (
                 <button
                   type="button"
-                  onClick={handleProceed}
+                  onClick={() => handleProceed(2)}
                   disabled={state.selectedRowIndices.length === 0}
                   className={`px-5 py-2 text-sm font-semibold rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
                     state.selectedRowIndices.length === 0

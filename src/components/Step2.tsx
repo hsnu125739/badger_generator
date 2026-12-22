@@ -50,6 +50,7 @@ interface Props {
   onAddCustomFont: (font: FontOption) => void;
   shapeDecos: CatalogShapeDeco[];
   adminPreviewData?: Record<string, string> | null;
+  editingTargetLabel?: string | null;
   isAdminMode?: boolean;
   onAdminPackDeco?: () => void;
   onAdminEditDeco?: (deco: CatalogShapeDeco) => void;
@@ -135,6 +136,7 @@ export default function Step2({
   onAddCustomFont,
   shapeDecos,
   adminPreviewData = null,
+  editingTargetLabel = null,
   isAdminMode = false,
   onAdminPackDeco,
   onAdminEditDeco,
@@ -216,17 +218,17 @@ export default function Step2({
   }, []);
 
   const previewRows = useMemo(() => {
-    if (selectedRowIndices.length > 0) {
-      return selectedRowIndices
-        .map((i) => excelData[i])
-        .filter((r): r is Record<string, string> => r !== undefined);
-    }
-    return excelData;
+    if (excelData.length === 0 || selectedRowIndices.length === 0) return [];
+    return selectedRowIndices
+      .map((i) => excelData[i])
+      .filter((r): r is Record<string, string> => r !== undefined);
   }, [excelData, selectedRowIndices]);
 
   const safePreviewIdx = previewRows.length > 0 ? Math.min(previewIdx, previewRows.length - 1) : 0;
   const previewData = useMemo(() => {
-    const raw = previewRows[safePreviewIdx] ?? adminPreviewData ?? null;
+    // 編輯模板／裝飾時優先顯示示範資料，避免真實名單個資被誤轉成固定文字
+    if (adminPreviewData !== null) return adminPreviewData;
+    const raw = previewRows[safePreviewIdx] ?? null;
     if (!raw || excludedColumns.length === 0) return raw;
     const excluded = new Set(excludedColumns);
     const filtered: Record<string, string> = {};
@@ -235,6 +237,21 @@ export default function Step2({
     }
     return filtered;
   }, [previewRows, safePreviewIdx, adminPreviewData, excludedColumns]);
+
+  const missingDataFields = useMemo(() => {
+    if (excelData.length === 0 || adminPreviewData !== null) return [];
+    const activeSet = new Set(activeColumns);
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    for (const el of badgeConfig.elements) {
+      if (el.type !== 'data') continue;
+      if (!activeSet.has(el.content) && !seen.has(el.content)) {
+        seen.add(el.content);
+        missing.push(el.content);
+      }
+    }
+    return missing;
+  }, [excelData.length, adminPreviewData, activeColumns, badgeConfig.elements]);
 
   const badgePxWidth = badgeConfig.width * SCALE;
   const badgePxHeight = badgeConfig.height * SCALE;
@@ -766,7 +783,9 @@ export default function Step2({
         {/* Compact Canvas Bar */}
         <div className="bg-white border-b border-slate-200 px-3 lg:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
           <div className="flex items-center gap-1.5">
-            {previewRows.length > 0 ? (
+            {adminPreviewData !== null ? (
+              <span className="text-amber-700 font-medium">預覽：模板示範資料</span>
+            ) : previewRows.length > 0 ? (
               <>
                 <span className="text-slate-500">預覽</span>
                 <button
@@ -791,6 +810,8 @@ export default function Step2({
                   <ChevronRight size={14} />
                 </button>
               </>
+            ) : excelData.length > 0 ? (
+              <span className="text-amber-700">未勾選任何名單</span>
             ) : (
               <span className="text-slate-400">尚未匯入名單</span>
             )}
@@ -849,6 +870,15 @@ export default function Step2({
             </span>
           </div>
         </div>
+
+        {missingDataFields.length > 0 && (
+          <div
+            role="status"
+            className="bg-amber-50 border-b border-amber-200 px-3 lg:px-4 py-1.5 text-xs text-amber-800 shrink-0"
+          >
+            部分資料欄位未對應或已停用（{missingDataFields.join('、')}），輸出時將留空。
+          </div>
+        )}
 
         {/* Main Editor Area */}
         <div
@@ -1329,7 +1359,9 @@ export default function Step2({
         badgeConfig={badgeConfig}
         printConfig={printConfig}
         columns={activeColumns}
+        hasExcelData={excelData.length > 0}
         previewData={previewData}
+        editingTargetLabel={editingTargetLabel}
         shapeDecos={shapeDecos}
         isAdminMode={isAdminMode}
         onAdminPackDeco={onAdminPackDeco}

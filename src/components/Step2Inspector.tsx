@@ -63,7 +63,6 @@ import {
   DEFAULT_THEME_COLOR,
   buildBackgroundSvg,
   createDefaultBgPattern,
-  isAspectPattern,
   type BgTexturePreset,
 } from '../utils/bgPatterns.ts';
 import { instantiateShapeDeco } from '../utils/catalog.ts';
@@ -100,6 +99,28 @@ function ShapeDecoThumb({ deco }: { deco: CatalogShapeDeco }) {
 
 export type TemplateMsg = { type: 'ok' | 'err'; text: string } | null;
 
+/** 判斷字型是否為尚未載入的本機自訂字型（不在內建／雲端／已上傳清單且 document.fonts 未 loaded） */
+function isCustomFontMissing(fontFamily: string, allFontOptions: FontOption[]): boolean {
+  if (!fontFamily || allFontOptions.some((f) => f.value === fontFamily)) return false;
+  if (typeof document === 'undefined' || !document.fonts) return true;
+  const primary = fontFamily
+    .split(',')[0]
+    ?.trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim()
+    .toLowerCase();
+  if (!primary) return false;
+  for (const face of document.fonts) {
+    const faceName = face.family
+      .trim()
+      .replace(/^(['"])(.*)\1$/, '$2')
+      .trim()
+      .toLowerCase();
+    if (faceName === primary && face.status === 'loaded') return false;
+  }
+  return true;
+}
+
 /** 讀取使用者選擇的圖片檔，回傳 data URL 與原始尺寸 */
 export function readImageFile(
   file: File,
@@ -132,7 +153,9 @@ interface Props {
   badgeConfig: BadgeConfig;
   printConfig: PrintConfig;
   columns: string[];
+  hasExcelData?: boolean;
   previewData: Record<string, string> | null;
+  editingTargetLabel?: string | null;
   shapeDecos: CatalogShapeDeco[];
   isAdminMode?: boolean;
   onAdminPackDeco?: () => void;
@@ -160,7 +183,9 @@ export default function Step2Inspector({
   badgeConfig,
   printConfig,
   columns,
+  hasExcelData = false,
   previewData,
+  editingTargetLabel = null,
   shapeDecos,
   isAdminMode = false,
   onAdminPackDeco,
@@ -295,7 +320,7 @@ export default function Step2Inspector({
       ...prev,
       width,
       height,
-      ...(prev.bgPattern && isAspectPattern(prev.bgPattern.id)
+      ...(prev.bgPattern
         ? { backgroundImage: buildBackgroundSvg(prev.bgPattern, width, height) }
         : {}),
     }));
@@ -525,6 +550,14 @@ export default function Step2Inspector({
     try {
       const text = await file.text();
       const parsed = parseTemplateJson(JSON.parse(text));
+      if (
+        editingTargetLabel &&
+        !window.confirm(
+          `目前正在編輯${editingTargetLabel}，匯入 JSON 將取代目前畫布內容，確定要繼續嗎？`,
+        )
+      ) {
+        return;
+      }
       onCommitBadgeConfig(() => parsed.badgeConfig, parsed.printConfig);
       onSelectElement(null);
       onSetTemplateMsg({ type: 'ok', text: '範本匯入成功' });
@@ -619,7 +652,10 @@ export default function Step2Inspector({
           type="button"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => {
-            if (window.confirm('確定要清空目前的設計版型嗎？（名單資料會保留）')) {
+            const confirmMsg = editingTargetLabel
+              ? `目前正在編輯${editingTargetLabel}，確定要清空畫布重新製作嗎？（名單資料會保留）`
+              : '確定要清空目前的設計版型嗎？（名單資料會保留）';
+            if (window.confirm(confirmMsg)) {
               onCommitBadgeConfig(() => INITIAL_BADGE_CONFIG);
               onSelectElement(null);
             }
@@ -1258,6 +1294,19 @@ export default function Step2Inspector({
                       }
                       className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none resize-y"
                     />
+                  ) : !isAdminMode && hasExcelData && columns.length === 0 ? (
+                    <div className="space-y-1.5">
+                      <input
+                        id="el-content"
+                        type="text"
+                        readOnly
+                        value={selectedElement.content}
+                        className="w-full border border-amber-300 rounded-lg px-3 py-1.5 text-sm bg-amber-50/60 text-amber-900 cursor-not-allowed"
+                      />
+                      <p role="status" className="text-[11px] text-amber-700 leading-snug">
+                        所有欄位已在步驟 1 停用，請返回步驟 1 重新加入欄位，或轉為純文字。
+                      </p>
+                    </div>
                   ) : isAdminMode || columns.length === 0 ? (
                     <>
                       <input
@@ -1352,6 +1401,11 @@ export default function Step2Inspector({
                       </option>
                     ))}
                   </select>
+                  {isCustomFontMissing(selectedElement.fontFamily, allFontOptions) && (
+                    <p role="status" className="mt-1 text-[11px] text-amber-700 leading-snug">
+                      此本機字型尚未載入（重整後需重新上傳），預覽與輸出將退回系統字型
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">

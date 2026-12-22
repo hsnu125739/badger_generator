@@ -23,6 +23,7 @@ import {
 import {
   buildDefaultCatalog,
   clearCatalogDraft,
+  fetchAdminCatalogWithSha,
   fetchRemoteCatalog,
   loadCatalogDraft,
   packCanvasShapesAsDeco,
@@ -83,29 +84,41 @@ function loadSavedTemplate(): {
 
 export default function App() {
   const [initial] = useState(loadSavedTemplate);
-  const skipInitialSaveRef = useRef(initial.loadFailed);
+  const hasUserEditedRef = useRef(false);
   const pendingSaveRef = useRef<{ badgeConfig: BadgeConfig; printConfig: PrintConfig } | null>(null);
+  const savedUserConfigRef = useRef<BadgeConfig | null>(null);
+  const step1ProceedRef = useRef<((targetStep: 2 | 3) => boolean) | null>(null);
   const isPopStateRef = useRef(false);
+  const adminLoadSeqRef = useRef(0);
   const [storageWarning, setStorageWarning] = useState<string | null>(
     initial.loadFailed ? '偵測到本機暫存資料損毀，已改用空白版型（重新編輯後會覆寫暫存）。' : null,
   );
-  const [catalogDraftWarning, setCatalogDraftWarning] = useState<string | null>(null);
   const [customFonts, setCustomFonts] = useState<FontOption[]>([]);
   const [isAdminMode, setIsAdminMode] = useState(readIsAdminParam);
   const isAdminModeRef = useRef(isAdminMode);
   isAdminModeRef.current = isAdminMode;
-  const [initialAdminDraft] = useState<CatalogData | null>(() =>
-    readIsAdminParam() ? loadCatalogDraft() : null,
+  const [initialDraftResult] = useState(() =>
+    readIsAdminParam() ? loadCatalogDraft() : { data: null, baseSha: null, corrupted: false },
+  );
+  const [catalogDraftWarning, setCatalogDraftWarning] = useState<string | null>(
+    initialDraftResult.corrupted
+      ? '偵測到管理目錄本機草稿損毀，已改為載入線上正式版目錄。'
+      : null,
   );
   const [catalog, setCatalog] = useState<CatalogData>(
-    () => initialAdminDraft ?? { version: 1, templates: [], shapeDecos: [] },
+    () => initialDraftResult.data ?? { version: 1, templates: [], shapeDecos: [] },
   );
-  const [catalogLoading, setCatalogLoading] = useState(() => initialAdminDraft === null);
-  const [catalogDirty, setCatalogDirty] = useState(() => initialAdminDraft !== null);
-  const catalogRevRef = useRef(initialAdminDraft !== null ? 1 : 0);
+  const catalogRef = useRef(catalog);
+  catalogRef.current = catalog;
+  const catalogBaseShaRef = useRef<string | null>(initialDraftResult.baseSha);
+  const [catalogLoading, setCatalogLoading] = useState(() => initialDraftResult.data === null);
+  const [catalogDirty, setCatalogDirty] = useState(() => initialDraftResult.data !== null);
+  const catalogRevRef = useRef(initialDraftResult.data !== null ? 1 : 0);
   const [catalogRev, setCatalogRev] = useState(catalogRevRef.current);
   const [canvasSessionKey, setCanvasSessionKey] = useState(0);
   const [editingTarget, setEditingTarget] = useState<AdminEditTarget>(null);
+  const editingTargetRef = useRef<AdminEditTarget>(editingTarget);
+  editingTargetRef.current = editingTarget;
   const [state, setState] = useState<AppState>({
     step: 1,
     excelData: [],
@@ -121,63 +134,122 @@ export default function App() {
   const updateState: UpdateStateFn = useCallback((updates) => {
     setState((prev) => {
       const patch = typeof updates === 'function' ? updates(prev) : updates;
+      if (
+        editingTargetRef.current === null &&
+        ('badgeConfig' in patch || 'printConfig' in patch)
+      ) {
+        hasUserEditedRef.current = true;
+      }
       return { ...prev, ...patch };
     });
   }, []);
 
-  // 啟動時非同步載入正式 catalog.json（管理模式若已有本機未發布草稿則保留草稿）
+  const restoreSavedUserConfig = useCallback(() => {
+    const saved = savedUserConfigRef.current;
+    if (!saved) return;
+    savedUserConfigRef.current = null;
+    pendingSaveRef.current = null;
+    setState((prev) => ({ ...prev, badgeConfig: saved }));
+    setCanvasSessionKey((k) => k + 1);
+  }, []);
+
+  // 啟動或切換管理模式時非同步載入目錄（管理模式優先保留本機未發布草稿，無草稿則走 GAS doGet 取得即時 sha）
   useEffect(() => {
     let active = true;
-    if (isAdminMode && loadCatalogDraft() !== null) {
-      setCatalogLoading(false);
-      return;
-    }
-    setCatalogLoading(true);
-    void fetchRemoteCatalog(isAdminMode).then((loaded) => {
-      if (!active) return;
-      // 載入期間若使用者已產生本機草稿修改，不覆蓋草稿
+    const reqSeq = ++adminLoadSeqRef.current;
+    if (isAdminMode) {
       if (catalogRevRef.current > 0) {
         setCatalogLoading(false);
         return;
       }
-      setCatalog(loaded);
-      setCatalogLoading(false);
-    });
+      const draft = loadCatalogDraft();
+      if (draft.data !== null) {
+        catalogBaseShaRef.current = draft.baseSha;
+        catalogRef.current = draft.data;
+        catalogRevRef.current = 1;
+        setCatalogRev(1);
+        setCatalog(draft.data);
+        setCatalogDirty(true);
+        setCatalogDraftWarning(null);
+        setCatalogLoading(false);
+        return;
+      }
+      if (draft.corrupted) {
+        setCatalogDraftWarning('偵測到管理目錄本機草稿損毀，已改為載入線上正式版目錄。');
+      }
+      setCatalogLoading(true);
+      void fetchAdminCatalogWithSha(false).then(({ catalog: loaded, sha }) => {
+        if (!active || adminLoadSeqRef.current !== reqSeq || !isAdminModeRef.current) return;
+        // 載入期間若使用者已產生本機草稿修改，不覆蓋草稿
+        if (catalogRevRef.current > 0) {
+          setCatalogLoading(false);
+          return;
+        }
+        catalogBaseShaRef.current = sha;
+        catalogRef.current = loaded;
+        setCatalog(loaded);
+        setCatalogLoading(false);
+      });
+    } else {
+      setCatalogLoading(true);
+      void fetchRemoteCatalog(false).then((loaded) => {
+        if (!active || adminLoadSeqRef.current !== reqSeq || isAdminModeRef.current) return;
+        catalogRef.current = loaded;
+        setCatalog(loaded);
+        setCatalogLoading(false);
+      });
+    }
     return () => {
       active = false;
     };
   }, [isAdminMode]);
 
   const commitCatalog = useCallback((updater: (prev: CatalogData) => CatalogData) => {
+    const next = updater(catalogRef.current);
+    catalogRef.current = next;
     catalogRevRef.current += 1;
     setCatalogRev(catalogRevRef.current);
-    setCatalog((prev) => {
-      const next = updater(prev);
-      try {
-        saveCatalogDraft(next);
-        setCatalogDraftWarning(null);
-      } catch {
-        setCatalogDraftWarning('目錄草稿過大，無法暫存至瀏覽器，請盡快點「儲存發布」或「匯出」備份。');
-      }
-      return next;
-    });
+    setCatalog(next);
     setCatalogDirty(true);
+    try {
+      saveCatalogDraft(next, catalogBaseShaRef.current);
+      setCatalogDraftWarning(null);
+    } catch {
+      setCatalogDraftWarning('目錄草稿過大，無法暫存至瀏覽器，請盡快點「儲存發布」或「匯出」備份。');
+    }
   }, []);
 
   const handleAdminNewTemplate = () => {
     if (catalogLoading) return;
-    updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: 2 });
-    setCanvasSessionKey((k) => k + 1);
-    setEditingTarget({
+    if (editingTargetRef.current === null && savedUserConfigRef.current === null) {
+      savedUserConfigRef.current = state.badgeConfig;
+    }
+    const nextTarget: AdminEditTarget = {
       kind: 'template',
       id: null,
       label: `新模板 ${catalog.templates.length + 1}`,
       previewData: {},
-    });
+    };
+    editingTargetRef.current = nextTarget;
+    pendingSaveRef.current = null;
+    updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: 2 });
+    setCanvasSessionKey((k) => k + 1);
+    setEditingTarget(nextTarget);
   };
 
   const handleAdminEditTemplate = (tpl: CatalogTemplate) => {
     if (catalogLoading) return;
+    if (editingTargetRef.current === null && savedUserConfigRef.current === null) {
+      savedUserConfigRef.current = state.badgeConfig;
+    }
+    const nextTarget: AdminEditTarget = {
+      kind: 'template',
+      id: tpl.id,
+      label: tpl.label,
+      previewData: { ...tpl.previewData },
+    };
+    editingTargetRef.current = nextTarget;
+    pendingSaveRef.current = null;
     updateState({
       badgeConfig: {
         ...tpl.badgeConfig,
@@ -187,22 +259,21 @@ export default function App() {
       step: 2,
     });
     setCanvasSessionKey((k) => k + 1);
-    setEditingTarget({
-      kind: 'template',
-      id: tpl.id,
-      label: tpl.label,
-      previewData: { ...tpl.previewData },
-    });
+    setEditingTarget(nextTarget);
   };
 
   const handleStartSaveCurrentAsTemplate = () => {
     if (catalogLoading) return;
-    setEditingTarget({
+    // 保留當前畫布內容供另存為模板，不快照也不覆寫 savedUserConfigRef
+    const nextTarget: AdminEditTarget = {
       kind: 'template',
       id: null,
       label: `自訂模板 ${catalog.templates.length + 1}`,
       previewData: syncPreviewDataForConfig(state.badgeConfig),
-    });
+    };
+    editingTargetRef.current = nextTarget;
+    pendingSaveRef.current = null;
+    setEditingTarget(nextTarget);
   };
 
   const handleAdminPackDeco = () => {
@@ -219,6 +290,12 @@ export default function App() {
 
   const handleAdminEditDeco = (deco: CatalogShapeDeco) => {
     if (catalogLoading) return;
+    if (editingTargetRef.current === null && savedUserConfigRef.current === null) {
+      savedUserConfigRef.current = state.badgeConfig;
+    }
+    const nextTarget: AdminEditTarget = { kind: 'deco', id: deco.id, label: deco.label };
+    editingTargetRef.current = nextTarget;
+    pendingSaveRef.current = null;
     updateState({
       badgeConfig: {
         ...INITIAL_BADGE_CONFIG,
@@ -229,7 +306,13 @@ export default function App() {
       step: 2,
     });
     setCanvasSessionKey((k) => k + 1);
-    setEditingTarget({ kind: 'deco', id: deco.id, label: deco.label });
+    setEditingTarget(nextTarget);
+  };
+
+  const handleCancelEdit = () => {
+    editingTargetRef.current = null;
+    setEditingTarget(null);
+    restoreSavedUserConfig();
   };
 
   const handleRenamePreviewField = (oldKey: string, newKey: string) => {
@@ -299,23 +382,31 @@ export default function App() {
     clearCatalogDraft();
     setCatalogDraftWarning(null);
     setCatalogDirty(false);
+    catalogBaseShaRef.current = null;
     catalogRevRef.current = 0;
     setCatalogRev(0);
     const url = new URL(window.location.href);
     url.searchParams.delete('edit');
     window.history.replaceState(window.history.state, '', url.toString());
+    editingTargetRef.current = null;
     setEditingTarget(null);
+    restoreSavedUserConfig();
+    isAdminModeRef.current = false;
     setIsAdminMode(false);
   };
 
-  // 僅自動暫存版型與輸出設定（不暫存個人名單資料以保護隱私；若原暫存損毀則略過首次寫入）
+  // 僅在使用者真正修改一般設計時自動暫存（不暫存個人名單資料；管理編輯期間絕不寫入 STORAGE_KEY）
   useEffect(() => {
-    if (skipInitialSaveRef.current) {
-      skipInitialSaveRef.current = false;
+    if (!hasUserEditedRef.current || editingTarget !== null) {
+      pendingSaveRef.current = null;
       return;
     }
     pendingSaveRef.current = { badgeConfig: state.badgeConfig, printConfig: state.printConfig };
     const timer = window.setTimeout(() => {
+      if (editingTargetRef.current !== null) {
+        pendingSaveRef.current = null;
+        return;
+      }
       const pending = pendingSaveRef.current;
       if (!pending) return;
       pendingSaveRef.current = null;
@@ -332,11 +423,15 @@ export default function App() {
       }
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [state.badgeConfig, state.printConfig]);
+  }, [state.badgeConfig, state.printConfig, editingTarget]);
 
-  // 離開或隱藏頁面前立即 flush 尚未寫入的 debounce 設計暫存
+  // 離開或隱藏頁面前立即 flush 尚未寫入的 debounce 設計暫存（管理編輯期間禁止寫入）
   useEffect(() => {
     const flushOnLeave = () => {
+      if (!hasUserEditedRef.current || editingTargetRef.current !== null) {
+        pendingSaveRef.current = null;
+        return;
+      }
       const pending = pendingSaveRef.current;
       if (!pending) return;
       pendingSaveRef.current = null;
@@ -390,23 +485,37 @@ export default function App() {
       }
       const nextAdmin = readIsAdminParam();
       if (isAdminModeRef.current !== nextAdmin) {
+        const leavingAdmin = isAdminModeRef.current && !nextAdmin;
         isAdminModeRef.current = nextAdmin;
+        if (leavingAdmin) {
+          // 切回一般模式：不刪除 CATALOG_DRAFT_KEY，僅重置管理狀態並由 effect 重新載入 ./catalog.json
+          editingTargetRef.current = null;
+          setEditingTarget(null);
+          restoreSavedUserConfig();
+          catalogRevRef.current = 0;
+          setCatalogRev(0);
+          catalogBaseShaRef.current = null;
+          setCatalogDirty(false);
+          setCatalogDraftWarning(null);
+        }
         setIsAdminMode(nextAdmin);
-        if (!nextAdmin) setEditingTarget(null);
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [restoreSavedUserConfig]);
 
   useEffect(() => {
     if (isPopStateRef.current) {
       isPopStateRef.current = false;
       return;
     }
-    const current = (window.history.state as { badgeStep?: unknown } | null)?.badgeStep;
-    if (current !== state.step) {
-      window.history.pushState({ badgeStep: state.step }, '');
+    const prevState =
+      window.history.state && typeof window.history.state === 'object'
+        ? (window.history.state as Record<string, unknown>)
+        : {};
+    if (prevState.badgeStep !== state.step) {
+      window.history.pushState({ ...prevState, badgeStep: state.step }, '');
     }
   }, [state.step]);
 
@@ -421,6 +530,10 @@ export default function App() {
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [shouldWarnLeave]);
+
+  const editingTargetLabel = editingTarget
+    ? `${editingTarget.kind === 'template' ? '模板' : '形狀裝飾'}「${editingTarget.label}」`
+    : null;
 
   const steps: { num: 1 | 2 | 3; label: string }[] = [
     { num: 1, label: '匯入資料' },
@@ -449,7 +562,15 @@ export default function App() {
                 {idx > 0 && <span className="text-slate-300 select-none" aria-hidden="true">/</span>}
                 <button
                   type="button"
-                  onClick={() => updateState({ step: item.num })}
+                  onClick={() => {
+                    if (state.step === 1 && (item.num === 2 || item.num === 3)) {
+                      if (step1ProceedRef.current) {
+                        step1ProceedRef.current(item.num);
+                        return;
+                      }
+                    }
+                    updateState({ step: item.num });
+                  }}
                   aria-current={isCurrent ? 'step' : undefined}
                   className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     isCurrent
@@ -491,28 +612,53 @@ export default function App() {
           onChangeEditingTarget={setEditingTarget}
           onRenamePreviewField={handleRenamePreviewField}
           onSaveEditingTarget={handleSaveEditingTarget}
+          onCancelEdit={handleCancelEdit}
           onStartSaveCurrentAsTemplate={handleStartSaveCurrentAsTemplate}
           onRestoreRemote={async () => {
-            if (catalogLoading) return;
-            const remote = await fetchRemoteCatalog(true, true);
+            if (catalogLoading) return false;
+            const reqSeq = ++adminLoadSeqRef.current;
+            const { catalog: remote, sha } = await fetchAdminCatalogWithSha(true);
+            if (!isAdminModeRef.current || adminLoadSeqRef.current !== reqSeq) {
+              return false;
+            }
             clearCatalogDraft();
             setCatalogDraftWarning(null);
+            catalogBaseShaRef.current = sha;
+            catalogRef.current = remote;
             catalogRevRef.current += 1;
             setCatalogRev(catalogRevRef.current);
             setCatalog(remote);
             setCatalogDirty(false);
+            editingTargetRef.current = null;
+            savedUserConfigRef.current = null;
             setEditingTarget(null);
             setCanvasSessionKey((k) => k + 1);
+            return true;
           }}
           onRestoreBuiltin={() => {
             if (catalogLoading) return;
             const def = buildDefaultCatalog();
             commitCatalog(() => def);
+            editingTargetRef.current = null;
+            savedUserConfigRef.current = null;
             setEditingTarget(null);
             setCanvasSessionKey((k) => k + 1);
           }}
-          onPublished={(publishedRev) => {
-            if (catalogRevRef.current !== publishedRev) return false;
+          getBaseSha={() => catalogBaseShaRef.current}
+          onPublished={(publishedRev, nextSha) => {
+            if (nextSha !== undefined) {
+              catalogBaseShaRef.current = nextSha;
+            }
+            if (catalogRevRef.current !== publishedRev) {
+              if (nextSha !== undefined) {
+                try {
+                  saveCatalogDraft(catalogRef.current, nextSha);
+                } catch {
+                  // 空間不足已由 commitCatalog 警示
+                }
+              }
+              return false;
+            }
             clearCatalogDraft();
             setCatalogDraftWarning(null);
             setCatalogDirty(false);
@@ -581,7 +727,12 @@ export default function App() {
                 templates: moveItem(prev.templates, id, dir),
               }));
             }}
-            onClearEditingTarget={() => setEditingTarget(null)}
+            onClearEditingTarget={() => {
+              editingTargetRef.current = null;
+              savedUserConfigRef.current = null;
+              setEditingTarget(null);
+            }}
+            proceedHandlerRef={step1ProceedRef}
           />
         </div>
         {state.step === 2 && (
@@ -601,6 +752,7 @@ export default function App() {
                 ? syncPreviewDataForConfig(state.badgeConfig, editingTarget.previewData)
                 : null
             }
+            editingTargetLabel={editingTargetLabel}
             isAdminMode={isAdminMode}
             onAdminPackDeco={handleAdminPackDeco}
             onAdminEditDeco={handleAdminEditDeco}

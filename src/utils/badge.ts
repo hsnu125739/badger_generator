@@ -362,6 +362,8 @@ export function getCropMarkSegments(
   spacingY: number,
   markLen = 3,
   gap = 1,
+  pageWidth?: number,
+  pageHeight?: number,
 ): CropMarkSegment[] {
   if (count <= 0 || cols <= 0) return [];
   const occupied = new Set<string>();
@@ -385,12 +387,22 @@ export function getCropMarkSegments(
   const innerX = innerFit(spacingX);
   const innerY = innerFit(spacingY);
 
-  // 窄邊界時將負座標裁切於頁面原點 (0, 0)，確保預覽與 PDF 輸出一致
+  // 窄邊界時將座標裁切於頁面範圍內；完全位於紙外或退化為點狀的線段略過，確保預覽與 PDF 輸出一致
+  const maxX = pageWidth !== undefined ? pageWidth : Infinity;
+  const maxY = pageHeight !== undefined ? pageHeight : Infinity;
   const pushSeg = (x1: number, y1: number, x2: number, y2: number) => {
-    const cx1 = Math.max(0, x1);
-    const cy1 = Math.max(0, y1);
-    const cx2 = Math.max(0, x2);
-    const cy2 = Math.max(0, y2);
+    if (
+      (x1 < 0 && x2 < 0) ||
+      (x1 > maxX && x2 > maxX) ||
+      (y1 < 0 && y2 < 0) ||
+      (y1 > maxY && y2 > maxY)
+    ) {
+      return;
+    }
+    const cx1 = Math.min(maxX, Math.max(0, x1));
+    const cy1 = Math.min(maxY, Math.max(0, y1));
+    const cx2 = Math.min(maxX, Math.max(0, x2));
+    const cy2 = Math.min(maxY, Math.max(0, y2));
     if (Math.abs(cx2 - cx1) < 0.05 && Math.abs(cy2 - cy1) < 0.05) return;
     segments.push({ x1: cx1, y1: cy1, x2: cx2, y2: cy2 });
   };
@@ -907,7 +919,7 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
       ...(isFiniteNum(pc.spacingX) ? { spacingX: Math.max(0, pc.spacingX) } : {}),
       ...(isFiniteNum(pc.spacingY) ? { spacingY: Math.max(0, pc.spacingY) } : {}),
       ...(isFiniteNum(pc.extraBlankBadges)
-        ? { extraBlankBadges: Math.max(0, Math.round(pc.extraBlankBadges)) }
+        ? { extraBlankBadges: Math.min(500, Math.max(0, Math.floor(pc.extraBlankBadges))) }
         : {}),
       ...(pc.cropMarks === 'none' || pc.cropMarks === 'dashed' || pc.cropMarks === 'marks'
         ? { cropMarks: pc.cropMarks }

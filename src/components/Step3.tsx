@@ -23,7 +23,7 @@ import {
   sanitizePdfFilename,
   type CropMarkSegment,
 } from '../utils/badge.ts';
-import { ensureFontsLoaded } from '../utils/fonts.ts';
+import { EXTENDED_FONT_OPTIONS, ensureFontsLoaded } from '../utils/fonts.ts';
 
 interface Props {
   state: AppState;
@@ -37,6 +37,48 @@ interface BadgeItem {
 
 const hasOwn = (obj: Record<string, string>, key: string) =>
   Object.prototype.hasOwnProperty.call(obj, key);
+
+const IMAGE_LOAD_TIMEOUT_MS = 8000;
+
+const stripFontQuotes = (name: string) => name.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+
+const extractPrimaryFontFamily = (fontFamily: string) => {
+  const first = fontFamily.match(/(?:'[^']*'|"[^"]*"|[^,])+/);
+  return first ? stripFontQuotes(first[0]) : '';
+};
+
+const KNOWN_FONT_OPTION_VALUES = new Set(EXTENDED_FONT_OPTIONS.map((f) => f.value));
+const KNOWN_FONT_FAMILIES = new Set<string>([
+  'sans-serif',
+  'serif',
+  'monospace',
+  'cursive',
+  'fantasy',
+  'system-ui',
+  'ui-sans-serif',
+  'ui-serif',
+  'ui-monospace',
+  'arial',
+  'helvetica',
+  'times new roman',
+  'georgia',
+  'verdana',
+  'courier new',
+  'segoe ui',
+  'mingliu',
+  'heiti tc',
+  'hiragino sans',
+  'yu gothic',
+  'meiryo',
+  'malgun gothic',
+]);
+for (const opt of EXTENDED_FONT_OPTIONS) {
+  const tokens = opt.value.match(/(?:'[^']*'|"[^"]*"|[^,])+/g) ?? [];
+  for (const token of tokens) {
+    const family = stripFontQuotes(token).toLowerCase();
+    if (family) KNOWN_FONT_FAMILIES.add(family);
+  }
+}
 
 async function withTimeout(promise: Promise<unknown>, ms: number): Promise<void> {
   let timer = 0;
@@ -58,27 +100,87 @@ function nextFrame(): Promise<void> {
   });
 }
 
-async function waitForImages(container: HTMLElement): Promise<void> {
+async function waitForImages(
+  container: HTMLElement,
+  timeoutMs = IMAGE_LOAD_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) return;
   const imgs = Array.from(container.querySelectorAll('img'));
   await Promise.all(
-    imgs.map((img) => {
-      // img.complete 涵蓋已載入成功與已載入失敗（naturalWidth === 0），避免重用 DOM 時永久等待
-      if (img.complete) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        img.addEventListener('load', () => resolve(), { once: true });
-        img.addEventListener('error', () => resolve(), { once: true });
-      });
-    }),
+    imgs.map(
+      (img) =>
+        new Promise<void>((resolve) => {
+          if (signal?.aborted) {
+            resolve();
+            return;
+          }
+          let done = false;
+          let timer = 0;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            window.clearTimeout(timer);
+            img.removeEventListener('load', onLoad);
+            img.removeEventListener('error', finish);
+            signal?.removeEventListener('abort', finish);
+            resolve();
+          };
+          const onLoad = () => {
+            if (img.naturalWidth > 0 && typeof img.decode === 'function') {
+              img.decode().then(finish, finish);
+            } else {
+              finish();
+            }
+          };
+          timer = window.setTimeout(finish, timeoutMs);
+          signal?.addEventListener('abort', finish, { once: true });
+          // img.complete 涵蓋已載入成功與已載入失敗（naturalWidth === 0），避免重用 DOM 時永久等待
+          if (img.complete) {
+            onLoad();
+          } else {
+            img.addEventListener('load', onLoad, { once: true });
+            img.addEventListener('error', finish, { once: true });
+          }
+        }),
+    ),
   );
 }
 
-function preloadBackgroundImage(url: string | null): Promise<void> {
-  if (!url) return Promise.resolve();
+function preloadBackgroundImage(
+  url: string | null,
+  timeoutMs = IMAGE_LOAD_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!url || signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
     const img = new Image();
+    let done = false;
+    let timer = 0;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    };
+    const onAbort = () => {
+      img.src = '';
+      finish();
+    };
     img.crossOrigin = 'anonymous';
-    img.onload = () => resolve();
-    img.onerror = () => resolve();
+    timer = window.setTimeout(finish, timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    img.onload = () => {
+      if (img.naturalWidth > 0 && typeof img.decode === 'function') {
+        img.decode().then(finish, finish);
+      } else {
+        finish();
+      }
+    };
+    img.onerror = finish;
     img.src = url;
   });
 }
@@ -130,6 +232,8 @@ function drawPdfPageCropMarks(
   badgeHeight: number,
   spacingX: number,
   spacingY: number,
+  pageWidth?: number,
+  pageHeight?: number,
 ) {
   if (mode === 'none' || count <= 0) return;
   pdf.setDrawColor(140, 140, 140);
@@ -160,6 +264,10 @@ function drawPdfPageCropMarks(
     badgeHeight,
     spacingX,
     spacingY,
+    undefined,
+    undefined,
+    pageWidth,
+    pageHeight,
   );
   for (const s of segments) {
     pdf.line(s.x1, s.y1, s.x2, s.y2);
@@ -167,7 +275,7 @@ function drawPdfPageCropMarks(
 }
 
 export default function Step3({ state, updateState }: Props) {
-  const { badgeConfig, printConfig, excelData, selectedRowIndices, excludedColumns } = state;
+  const { badgeConfig, printConfig, excelData, selectedRowIndices, excludedColumns, columns } = state;
   const [isGenerating, setIsGenerating] = useState(false);
   const [isPreparingPrint, setIsPreparingPrint] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -178,7 +286,9 @@ export default function Step3({ state, updateState }: Props) {
 
   const previewViewportRef = useRef<HTMLDivElement>(null);
   const captureRef = useRef<HTMLDivElement>(null);
+  const printOnlyRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const captureResolveRef = useRef<(() => void) | null>(null);
 
@@ -230,7 +340,51 @@ export default function Step3({ state, updateState }: Props) {
     layout.fitsOnPage && layout.badgesPerPage > 0
       ? Math.ceil(totalBadges / layout.badgesPerPage)
       : 0;
-  const safeCurrentPage = totalPages > 0 ? Math.min(currentPage, totalPages - 1) : 0;
+  const safeCurrentPage = Math.min(currentPage, Math.max(0, totalPages - 1));
+
+  // 多頁變少頁時同步收斂頁碼，避免之後放大頁數跳回舊頁或出現空白頁
+  useEffect(() => {
+    if (currentPage !== safeCurrentPage) {
+      setCurrentPage(safeCurrentPage);
+    }
+  }, [currentPage, safeCurrentPage]);
+
+  const missingColumns = useMemo(() => {
+    if (excelData.length === 0) return [];
+    const validCols = new Set(columns);
+    const excludedSet = new Set(excludedColumns);
+    const missing = new Set<string>();
+    for (const el of badgeConfig.elements) {
+      if (el.type !== 'data') continue;
+      if (excludedSet.has(el.content) || !validCols.has(el.content)) {
+        missing.add(el.content || '（未指定欄位）');
+      }
+    }
+    return Array.from(missing);
+  }, [excelData.length, columns, excludedColumns, badgeConfig.elements]);
+
+  const missingLocalFonts = useMemo(() => {
+    const loadedFamilies = new Set<string>();
+    if (typeof document !== 'undefined' && document.fonts) {
+      for (const ff of document.fonts) {
+        if (ff.status === 'loaded') {
+          loadedFamilies.add(stripFontQuotes(ff.family).toLowerCase());
+        }
+      }
+    }
+    const missing = new Set<string>();
+    for (const el of badgeConfig.elements) {
+      if (el.type !== 'text' && el.type !== 'data') continue;
+      if (!el.fontFamily || KNOWN_FONT_OPTION_VALUES.has(el.fontFamily)) continue;
+      const primary = extractPrimaryFontFamily(el.fontFamily);
+      if (!primary) continue;
+      const key = primary.toLowerCase();
+      if (!KNOWN_FONT_FAMILIES.has(key) && !loadedFamilies.has(key)) {
+        missing.add(primary);
+      }
+    }
+    return Array.from(missing);
+  }, [badgeConfig.elements]);
 
   const pageBadges = useMemo(() => {
     if (!layout.fitsOnPage || layout.badgesPerPage === 0) return [];
@@ -262,6 +416,7 @@ export default function Step3({ state, updateState }: Props) {
     return () => {
       mountedRef.current = false;
       cancelRef.current = true;
+      abortRef.current?.abort();
       if (captureResolveRef.current) {
         const resolve = captureResolveRef.current;
         captureResolveRef.current = null;
@@ -332,20 +487,22 @@ export default function Step3({ state, updateState }: Props) {
   const renderSingleBadgeToCanvas = async (
     item: BadgeItem,
     h2c: typeof html2canvasType,
+    signal: AbortSignal,
   ): Promise<HTMLCanvasElement | null> => {
+    if (cancelRef.current || !mountedRef.current) return null;
     await new Promise<void>((resolve) => {
       captureResolveRef.current = resolve;
       setCaptureItem(item);
     });
-    if (cancelRef.current) return null;
+    if (cancelRef.current || !mountedRef.current) return null;
     await nextFrame();
-    if (cancelRef.current) return null;
+    if (cancelRef.current || !mountedRef.current) return null;
     const container = captureRef.current;
     if (!container || !container.firstElementChild) {
       throw new Error('無法取得名牌渲染容器');
     }
-    await waitForImages(container);
-    if (cancelRef.current) return null;
+    await waitForImages(container, IMAGE_LOAD_TIMEOUT_MS, signal);
+    if (cancelRef.current || !mountedRef.current) return null;
     const targetEl = container.firstElementChild as HTMLElement;
     const rect = targetEl.getBoundingClientRect();
     // 以實際寬高與邏輯寬高取小並對齊 0.5px，避免 CR80 等非整數 px 名牌因 html2canvas ceil 補出白邊
@@ -370,6 +527,8 @@ export default function Step3({ state, updateState }: Props) {
     setProgress(0);
     setErrorMsg(null);
     cancelRef.current = false;
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     try {
       // 按需動態載入 jsPDF 與 html2canvas，大幅縮小首屏 bundle
@@ -378,8 +537,8 @@ export default function Step3({ state, updateState }: Props) {
         import('html2canvas'),
       ]);
       await prepareFontsForOutput();
-      await preloadBackgroundImage(badgeConfig.backgroundImage);
-      if (cancelRef.current) return;
+      await preloadBackgroundImage(badgeConfig.backgroundImage, IMAGE_LOAD_TIMEOUT_MS, controller.signal);
+      if (cancelRef.current || !mountedRef.current) return;
 
       const baseSize = PAGE_SIZES[printConfig.pageSize];
       const pdf = new jsPDF({
@@ -389,7 +548,7 @@ export default function Step3({ state, updateState }: Props) {
       });
 
       for (let i = 0; i < totalBadges; i++) {
-        if (cancelRef.current) break;
+        if (cancelRef.current || !mountedRef.current) break;
 
         const indexOnPage = i % layout.badgesPerPage;
         const col = indexOnPage % layout.cols;
@@ -401,9 +560,9 @@ export default function Step3({ state, updateState }: Props) {
           pdf.addPage([baseSize.width, baseSize.height], printConfig.orientation);
         }
 
-        const canvas = await renderSingleBadgeToCanvas(allBadgesData[i], html2canvas);
+        const canvas = await renderSingleBadgeToCanvas(allBadgesData[i], html2canvas, controller.signal);
         if (!canvas) break;
-        if (cancelRef.current) {
+        if (cancelRef.current || !mountedRef.current) {
           canvas.width = 0;
           canvas.height = 0;
           break;
@@ -432,38 +591,58 @@ export default function Step3({ state, updateState }: Props) {
             badgeConfig.height,
             printConfig.spacingX,
             printConfig.spacingY,
+            layout.pageWidth,
+            layout.pageHeight,
           );
         }
 
-        setProgress(Math.round(((i + 1) / totalBadges) * 100));
+        if (mountedRef.current && !cancelRef.current) {
+          setProgress(Math.round(((i + 1) / totalBadges) * 100));
+        }
       }
 
-      if (!cancelRef.current) {
+      if (!cancelRef.current && mountedRef.current) {
         pdf.save(sanitizePdfFilename(printConfig.outputFilename));
       }
     } catch (error) {
       console.error('Error generating PDF:', error);
-      setErrorMsg(
-        `生成 PDF 時發生錯誤：${error instanceof Error ? error.message : '未知錯誤'}。建議改用「瀏覽器向量列印」輸出。`,
-      );
+      if (mountedRef.current && !cancelRef.current) {
+        setErrorMsg(
+          `生成 PDF 時發生錯誤：${error instanceof Error ? error.message : '未知錯誤'}。建議改用「瀏覽器向量列印」輸出。`,
+        );
+      }
     } finally {
-      setCaptureItem(null);
-      setIsGenerating(false);
-      setProgress(0);
+      if (abortRef.current === controller) abortRef.current = null;
+      if (mountedRef.current) {
+        setCaptureItem(null);
+        setIsGenerating(false);
+        setProgress(0);
+      }
     }
   };
 
   const handlePrint = async () => {
     if (!canExport || isGenerating || isPreparingPrint) return;
     setIsPreparingPrint(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
       await prepareFontsForOutput();
-      // 等待兩幀讓字型載入後的 ElementContent shrink 量測完成
+      if (!mountedRef.current || controller.signal.aborted) return;
+      await Promise.all([
+        preloadBackgroundImage(badgeConfig.backgroundImage, IMAGE_LOAD_TIMEOUT_MS, controller.signal),
+        printOnlyRef.current
+          ? waitForImages(printOnlyRef.current, IMAGE_LOAD_TIMEOUT_MS, controller.signal)
+          : Promise.resolve(),
+      ]);
+      if (!mountedRef.current || controller.signal.aborted) return;
+      // 等待兩幀讓字型與圖片載入後的 ElementContent shrink 量測完成
       await nextFrame();
-      if (mountedRef.current) {
+      if (mountedRef.current && !controller.signal.aborted) {
         window.print();
       }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       if (mountedRef.current) {
         setIsPreparingPrint(false);
       }
@@ -556,7 +735,11 @@ export default function Step3({ state, updateState }: Props) {
           </div>
 
           {/* 警告列 */}
-          {(!layout.fitsOnPage || totalBadges === 0 || errorMsg) && (
+          {(!layout.fitsOnPage ||
+            totalBadges === 0 ||
+            errorMsg ||
+            missingColumns.length > 0 ||
+            missingLocalFonts.length > 0) && (
             <div className="px-4 pt-3 space-y-2 canvas-workspace shrink-0">
               {!layout.fitsOnPage && (
                 <div role="alert" className="max-w-xl mx-auto flex items-start gap-2 bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-lg text-xs">
@@ -578,6 +761,24 @@ export default function Step3({ state, updateState }: Props) {
                 </div>
               )}
 
+              {missingColumns.length > 0 && (
+                <div role="status" className="max-w-xl mx-auto flex items-start gap-2 bg-amber-50 border border-amber-200 text-amber-800 px-3.5 py-2.5 rounded-lg text-xs">
+                  <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+                  <span>
+                    以下欄位未對應或已於步驟 1 停用，印出時將留空：{missingColumns.join('、')}
+                  </span>
+                </div>
+              )}
+
+              {missingLocalFonts.length > 0 && (
+                <div role="status" className="max-w-xl mx-auto flex items-start gap-2 bg-amber-50 border border-amber-200 text-amber-800 px-3.5 py-2.5 rounded-lg text-xs">
+                  <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+                  <span>
+                    偵測到本機字型（{missingLocalFonts.join('、')}）未載入，輸出將退回系統字型；如需保留請回步驟 2 重新上傳。
+                  </span>
+                </div>
+              )}
+
               {errorMsg && (
                 <div role="alert" className="max-w-xl mx-auto bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-lg text-xs">
                   {errorMsg}
@@ -592,7 +793,7 @@ export default function Step3({ state, updateState }: Props) {
             className="flex-1 min-h-0 overflow-hidden canvas-workspace flex items-center justify-center p-4"
           >
             <div
-              className="bg-white relative shrink-0 shadow-[0_10px_35px_-10px_rgba(15,23,42,0.22)] ring-1 ring-slate-900/5"
+              className="bg-white relative shrink-0 overflow-hidden shadow-[0_10px_35px_-10px_rgba(15,23,42,0.22)] ring-1 ring-slate-900/5"
               style={{
                 width: `${layout.pageWidth * previewPxPerMm}px`,
                 height: `${layout.pageHeight * previewPxPerMm}px`,
@@ -658,6 +859,10 @@ export default function Step3({ state, updateState }: Props) {
                     badgeConfig.height,
                     printConfig.spacingX,
                     printConfig.spacingY,
+                    undefined,
+                    undefined,
+                    layout.pageWidth,
+                    layout.pageHeight,
                   )}
                   unitScale={previewPxPerMm}
                   unit="px"
@@ -867,7 +1072,7 @@ export default function Step3({ state, updateState }: Props) {
               {isPreparingPrint ? (
                 <>
                   <Loader2 size={17} className="animate-spin" />
-                  <span>載入字型中...</span>
+                  <span>準備列印中...</span>
                 </>
               ) : (
                 <>
@@ -905,6 +1110,7 @@ export default function Step3({ state, updateState }: Props) {
                   type="button"
                   onClick={() => {
                     cancelRef.current = true;
+                    abortRef.current?.abort();
                   }}
                   className="px-3 py-2 text-xs font-medium text-red-600 border border-red-200 bg-red-50 hover:bg-red-100 rounded-xl cursor-pointer"
                 >
@@ -930,7 +1136,7 @@ export default function Step3({ state, updateState }: Props) {
       </div>
 
       {/* 原生向量列印專用容器（螢幕離屏保留尺寸以支援 shrink 量測，列印時依實際 mm 尺寸輸出） */}
-      <div className="print-only">
+      <div ref={printOnlyRef} className="print-only">
         {allPages.map((items, pageIndex) => (
           <div
             key={pageIndex}
@@ -989,6 +1195,10 @@ export default function Step3({ state, updateState }: Props) {
                   badgeConfig.height,
                   printConfig.spacingX,
                   printConfig.spacingY,
+                  undefined,
+                  undefined,
+                  layout.pageWidth,
+                  layout.pageHeight,
                 )}
                 unitScale={1}
                 unit="mm"
