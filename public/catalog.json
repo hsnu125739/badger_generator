@@ -140,10 +140,10 @@
             "type": "data",
             "content": "姓名",
             "x": 24,
-            "y": 74,
+            "y": 80,
             "width": 312,
             "height": 56,
-            "fontSize": 38,
+            "fontSize": 46,
             "fontFamily": "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif",
             "fontWeight": "bold",
             "letterSpacing": 4,
@@ -224,6 +224,34 @@
         "backgroundY": 0,
         "elements": [
           {
+            "id": "0a4ca797-206d-47bd-8e87-310a20d73f7d",
+            "type": "shape",
+            "content": "角落圓弧",
+            "x": 220,
+            "y": -75,
+            "width": 414,
+            "height": 350,
+            "fontSize": 24,
+            "fontFamily": "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif",
+            "fontWeight": "normal",
+            "textAlign": "left",
+            "color": "#000000",
+            "backgroundColor": "transparent",
+            "textGlowColor": "transparent",
+            "overflow": "visible",
+            "rotation": 0,
+            "zIndex": 1,
+            "shapeKind": "ellipse",
+            "fillColor": "rgba(80, 72, 229, 0.22)",
+            "strokeColor": "transparent",
+            "strokeWidth": 0,
+            "strokeStyle": "solid",
+            "borderRadius": 0,
+            "waveCount": 2,
+            "waveFill": true,
+            "decoId": "corner-arc"
+          },
+          {
             "id": "83dfa9b9-2ca8-4d6a-bd3b-df1e45fd4cc3",
             "type": "shape",
             "content": "左側色條",
@@ -240,7 +268,7 @@
             "textGlowColor": "transparent",
             "overflow": "visible",
             "rotation": 0,
-            "zIndex": 1,
+            "zIndex": 2,
             "shapeKind": "rect",
             "fillColor": "#4f46e5",
             "strokeColor": "transparent",
@@ -267,7 +295,7 @@
             "textGlowColor": "transparent",
             "overflow": "visible",
             "rotation": 0,
-            "zIndex": 2,
+            "zIndex": 3,
             "shapeKind": "line",
             "fillColor": "transparent",
             "strokeColor": "#4f46e5",
@@ -295,7 +323,7 @@
             "textGlowColor": "transparent",
             "overflow": "shrink",
             "rotation": 0,
-            "zIndex": 3
+            "zIndex": 4
           },
           {
             "id": "030871d2-66c1-496f-85ea-e5948e6c0b9b",
@@ -315,7 +343,7 @@
             "textGlowColor": "transparent",
             "overflow": "shrink",
             "rotation": 0,
-            "zIndex": 4
+            "zIndex": 5
           },
           {
             "id": "3762a331-793c-4310-a920-c6c30614c6db",
@@ -334,7 +362,7 @@
             "textGlowColor": "transparent",
             "overflow": "shrink",
             "rotation": 0,
-            "zIndex": 5
+            "zIndex": 6
           },
           {
             "id": "c99aabe2-4c9a-4437-8685-aeb8e1e3e9b2",
@@ -353,7 +381,7 @@
             "textGlowColor": "transparent",
             "overflow": "shrink",
             "rotation": 0,
-            "zIndex": 6
+            "zIndex": 7
           }
         ]
       },
