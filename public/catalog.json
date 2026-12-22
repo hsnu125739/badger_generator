@@ -1054,7 +1054,7 @@
             "y": 92,
             "width": 344,
             "height": 24,
-            "fontSize": 14,
+            "fontSize": 16,
             "fontFamily": "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif",
             "fontWeight": "normal",
             "textAlign": "center",
@@ -1068,12 +1068,12 @@
           {
             "id": "0fb6af94-d8c9-468d-915d-d62a8f7d4d74",
             "type": "data",
-            "content": "姓名",
+            "content": "桌號",
             "x": 28,
             "y": 36,
             "width": 344,
             "height": 50,
-            "fontSize": 34,
+            "fontSize": 42,
             "fontFamily": "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif",
             "fontWeight": "bold",
             "letterSpacing": 3,
@@ -1093,7 +1093,7 @@
             "y": 164,
             "width": 344,
             "height": 24,
-            "fontSize": 14,
+            "fontSize": 16,
             "fontFamily": "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif",
             "fontWeight": "normal",
             "textAlign": "center",
@@ -1107,12 +1107,12 @@
           {
             "id": "a1df174a-85db-4951-87cb-5fb88718a5da",
             "type": "data",
-            "content": "姓名",
+            "content": "桌號",
             "x": 28,
             "y": 194,
             "width": 344,
             "height": 50,
-            "fontSize": 34,
+            "fontSize": 42,
             "fontFamily": "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif",
             "fontWeight": "bold",
             "letterSpacing": 3,
@@ -1127,10 +1127,8 @@
         ]
       },
       "previewData": {
-        "姓名": "李思穎",
-        "單位": "營運規劃部",
-        "職稱": "專案經理",
-        "編號": "006"
+        "單位": "台北",
+        "桌號": "第 1 桌"
       }
     }
   ],
