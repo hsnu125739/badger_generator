@@ -41,6 +41,7 @@ export interface BgPatternConfig {
   polyDiag?: number; // 3..24（low-poly 斜線密度）
   polyHorizOffset?: number; // 0..100（low-poly 橫線向下偏移百分比，0% 與 100% 皆切於交點）
   polyRandom?: number; // 0..100（low-poly 隨機度）
+  polySeed?: number; // 0..999999（low-poly 亂數種子，調整橫線／斜線密度時重設）
   centerVeil?: number; // 0..100（low-poly 中央柔白遮罩）
   angle?: number; // 0..180（stripes / diamond 角度）
   size?: number; // 點半徑 / 線寬

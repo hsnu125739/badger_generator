@@ -39,6 +39,7 @@ export const BG_PATTERN_LIMITS = {
   polyDiag: [3, 24],
   polyHorizOffset: [0, 100],
   polyRandom: [0, 100],
+  polySeed: [0, 999999],
   centerVeil: [0, 100],
   angle: [0, 180],
   size: [0.2, 40],
@@ -80,6 +81,7 @@ export function parseBgPattern(raw: unknown): BgPatternConfig | undefined {
   const polyHoriz = clampNum(p.polyHoriz, BG_PATTERN_LIMITS.polyHoriz);
   const polyHorizOffset = clampNum(p.polyHorizOffset, BG_PATTERN_LIMITS.polyHorizOffset);
   const polyRandom = clampNum(p.polyRandom, BG_PATTERN_LIMITS.polyRandom);
+  const polySeed = clampNum(p.polySeed, BG_PATTERN_LIMITS.polySeed);
   const centerVeil = clampNum(p.centerVeil, BG_PATTERN_LIMITS.centerVeil);
   const angle = clampNum(p.angle, BG_PATTERN_LIMITS.angle);
   const size = clampNum(p.size, BG_PATTERN_LIMITS.size);
@@ -107,6 +109,7 @@ export function parseBgPattern(raw: unknown): BgPatternConfig | undefined {
     ...(polyDiag !== undefined ? { polyDiag: Math.round(polyDiag) } : {}),
     ...(polyHorizOffset !== undefined ? { polyHorizOffset } : {}),
     ...(polyRandom !== undefined ? { polyRandom } : {}),
+    ...(polySeed !== undefined ? { polySeed: Math.round(polySeed) } : {}),
     ...(centerVeil !== undefined ? { centerVeil } : {}),
     ...(angle !== undefined ? { angle } : {}),
     ...(size !== undefined ? { size } : {}),
@@ -340,6 +343,7 @@ function buildLowPolySvg(pattern: BgPatternConfig): string {
   const dCols = Math.round(clamp(pattern.polyDiag ?? 9, BG_PATTERN_LIMITS.polyDiag));
   const offsetPct = clamp(pattern.polyHorizOffset ?? 0, BG_PATTERN_LIMITS.polyHorizOffset);
   const rand = clamp(pattern.polyRandom ?? 45, BG_PATTERN_LIMITS.polyRandom) / 100;
+  const seed = Math.round(clamp(pattern.polySeed ?? 0, BG_PATTERN_LIMITS.polySeed));
   const veil = clamp(pattern.centerVeil ?? 45, BG_PATTERN_LIMITS.centerVeil) / 100;
 
   const w = 360;
@@ -347,7 +351,7 @@ function buildLowPolySvg(pattern: BgPatternConfig): string {
   const dy = ht / hRows;
   const dx = w / dCols;
   const clampByte = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-  const hash01 = (seed: number) => Math.abs(Math.sin(seed * 12.9898 + 78.233) * 43758.5453) % 1;
+  const hash01 = (v: number) => Math.abs(Math.sin((v + seed * 17.31) * 12.9898 + 78.233) * 43758.5453) % 1;
   const lerpRgb = (
     a: [number, number, number],
     b: [number, number, number],

@@ -280,7 +280,15 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             min={BG_PATTERN_LIMITS.polyHoriz[0]}
             max={BG_PATTERN_LIMITS.polyHoriz[1]}
             unit=" 排"
-            onChange={(v) => onChange({ polyHoriz: v }, 'polyHoriz')}
+            onChange={(v) =>
+              onChange(
+                {
+                  polyHoriz: v,
+                  polySeed: ((pat.polySeed ?? 0) + 1 + Math.floor(Math.random() * 999999)) % 1000000,
+                },
+                'polyHoriz',
+              )
+            }
           />
           <PatternSlider
             id="pat-poly-diag"
@@ -289,7 +297,15 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             min={BG_PATTERN_LIMITS.polyDiag[0]}
             max={BG_PATTERN_LIMITS.polyDiag[1]}
             unit=" 欄"
-            onChange={(v) => onChange({ polyDiag: v }, 'polyDiag')}
+            onChange={(v) =>
+              onChange(
+                {
+                  polyDiag: v,
+                  polySeed: ((pat.polySeed ?? 0) + 1 + Math.floor(Math.random() * 999999)) % 1000000,
+                },
+                'polyDiag',
+              )
+            }
           />
           <PatternSlider
             id="pat-poly-offset"

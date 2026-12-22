@@ -574,6 +574,8 @@ describe('presets and starter templates', () => {
 
     const lpDiffRand = decodeSvg(buildBackgroundSvg({ ...lpDefault, polyRandom: 0 }));
     assert.notEqual(lpSvg, lpDiffRand);
+    const lpDiffSeed = decodeSvg(buildBackgroundSvg({ ...lpDefault, polySeed: 42 }));
+    assert.notEqual(lpSvg, lpDiffSeed);
 
     // rand=0 時，左側（cx < 160）三角形必須保持藍色系（B >= R），不往黃色偏移
     const leftPolys = [...lpDiffRand.matchAll(/points="([^"]+)" fill="#([0-9a-f]{6})"/g)];
@@ -622,6 +624,7 @@ describe('presets and starter templates', () => {
           polyDiag: 5, // 5
           polyHorizOffset: 150, // 夾至 100
           polyRandom: -5, // 夾至 0
+          polySeed: 2000000, // 夾至 999999
         },
         elements: [
           {
@@ -660,6 +663,7 @@ describe('presets and starter templates', () => {
       polyDiag: 5,
       polyHorizOffset: 100,
       polyRandom: 0,
+      polySeed: 999999,
     });
     assert.equal(parsed.badgeConfig.elements[0].decoId, 'top-banner');
     assert.equal(parsed.badgeConfig.elements[1].decoId, undefined);
