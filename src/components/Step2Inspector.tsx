@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useEffect } from 'react';
+import React, { useMemo, useRef, useEffect, useState } from 'react';
 import {
   Settings,
   Trash2,
@@ -181,8 +181,14 @@ export default function Step2Inspector({
 }: Props) {
   const lastPatternEditRef = useRef<{ key: string; at: number; after: BadgeConfig } | null>(null);
   const activeSliderDragRef = useRef<{ key: string; pushed: boolean } | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const sheetDragCleanupRef = useRef<(() => void) | null>(null);
+  const [mobileHeight, setMobileHeight] = useState<number | null>(null);
   const badgePxWidth = badgeConfig.width * SCALE;
   const badgePxHeight = badgeConfig.height * SCALE;
+
+  useEffect(() => () => sheetDragCleanupRef.current?.(), []);
 
   // 若期間發生任何其他操作（含 Undo/Redo），重置滑桿復原合併視窗
   useEffect(() => {
@@ -427,15 +433,79 @@ export default function Step2Inspector({
     }
   };
 
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (window.matchMedia('(min-width: 1024px)').matches) return;
+    const panel = panelRef.current;
+    const header = headerRef.current;
+    if (!panel || !header) return;
+
+    e.preventDefault();
+    sheetDragCleanupRef.current?.();
+
+    const startY = e.clientY;
+    const startH = panel.getBoundingClientRect().height;
+    const minH = Math.ceil(header.getBoundingClientRect().height);
+    const parentH = panel.parentElement?.getBoundingClientRect().height ?? window.innerHeight;
+    const maxH = Math.max(minH, Math.round(parentH - 120));
+    let moved = false;
+    let latestH = startH;
+
+    const onMove = (ev: PointerEvent) => {
+      const dy = ev.clientY - startY;
+      if (Math.abs(dy) >= 4) moved = true;
+      latestH = Math.max(minH, Math.min(maxH, Math.round(startH - dy)));
+      setMobileHeight(latestH);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cleanup);
+      if (sheetDragCleanupRef.current === cleanup) sheetDragCleanupRef.current = null;
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!moved && startH <= minH + 8) {
+        setMobileHeight(null);
+      } else if (moved && latestH <= minH + 24) {
+        setMobileHeight(minH);
+      }
+    };
+
+    sheetDragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
   return (
-    <div className="w-full lg:w-80 h-[44dvh] lg:h-full bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col z-20 shrink-0 min-h-0">
-      <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0">
+    <div
+      ref={panelRef}
+      style={
+        mobileHeight !== null
+          ? ({ '--inspector-h': `${mobileHeight}px` } as React.CSSProperties)
+          : undefined
+      }
+      className="w-full lg:w-80 h-[var(--inspector-h,44dvh)] lg:h-full bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col z-20 shrink-0 min-h-0 overflow-hidden"
+    >
+      <div
+        ref={headerRef}
+        data-inspector-drag-header
+        onPointerDown={handleHeaderPointerDown}
+        className="relative px-4 pt-3 pb-2.5 lg:py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0 cursor-row-resize lg:cursor-default touch-none lg:touch-auto select-none"
+      >
+        <span
+          aria-hidden="true"
+          className="lg:hidden absolute top-1.5 left-1/2 -translate-x-1/2 w-9 h-1 rounded-full bg-slate-300 pointer-events-none"
+        />
         <div className="flex items-center gap-2">
           <Settings size={16} className="text-slate-500" />
           <h3 className="font-semibold text-slate-800 text-sm">屬性設定</h3>
         </div>
         <button
           type="button"
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={() => {
             if (window.confirm('確定要清空目前的設計版型嗎？（名單資料會保留）')) {
               onCommitBadgeConfig(() => INITIAL_BADGE_CONFIG);
@@ -446,7 +516,7 @@ export default function Step2Inspector({
           title="清空設計"
         >
           <RotateCcw size={13} />
-          <span>重置</span>
+          <span>清空</span>
         </button>
       </div>
 
