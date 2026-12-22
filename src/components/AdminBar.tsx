@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Shield,
   Save,
@@ -42,12 +42,80 @@ interface Props {
   dirty: boolean;
   editingTarget: AdminEditTarget;
   onChangeEditingTarget: (next: AdminEditTarget) => void;
+  onRenamePreviewField: (oldKey: string, newKey: string) => void;
   onSaveEditingTarget: () => void;
   onStartSaveCurrentAsTemplate: () => void;
   onRestoreRemote: () => Promise<void>;
   onRestoreBuiltin: () => void;
   onPublished: () => void;
   onExitAdmin: () => void;
+}
+
+function PreviewFieldItem({
+  fieldKey,
+  value,
+  onRename,
+  onChangeValue,
+}: {
+  fieldKey: string;
+  value: string;
+  onRename: (oldKey: string, newKey: string) => void;
+  onChangeValue: (val: string) => void;
+}) {
+  const [titleDraft, setTitleDraft] = useState(fieldKey);
+  const skipBlurRef = useRef(false);
+
+  useEffect(() => {
+    setTitleDraft(fieldKey);
+  }, [fieldKey]);
+
+  const commit = () => {
+    const trimmed = titleDraft.trim();
+    if (!trimmed || trimmed === fieldKey) {
+      setTitleDraft(fieldKey);
+      return;
+    }
+    onRename(fieldKey, trimmed);
+  };
+
+  return (
+    <div className="inline-flex items-center rounded-md border border-slate-300 bg-white overflow-hidden focus-within:ring-2 focus-within:ring-indigo-400 focus-within:border-indigo-400">
+      <input
+        type="text"
+        aria-label={`欄位標題 ${fieldKey}`}
+        title="修改欄位標題（會同步更新畫布上對應的資料方塊）"
+        value={titleDraft}
+        onChange={(e) => setTitleDraft(e.target.value)}
+        onBlur={() => {
+          if (skipBlurRef.current) {
+            skipBlurRef.current = false;
+            return;
+          }
+          commit();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            skipBlurRef.current = true;
+            commit();
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            skipBlurRef.current = true;
+            setTitleDraft(fieldKey);
+            e.currentTarget.blur();
+          }
+        }}
+        className="w-20 h-7 px-2 text-xs font-medium bg-slate-50 text-slate-700 border-r border-slate-200 focus:outline-none focus:bg-indigo-50/50"
+      />
+      <input
+        type="text"
+        aria-label={`${fieldKey} 示範值`}
+        value={value}
+        onChange={(e) => onChangeValue(e.target.value)}
+        className="w-28 h-7 px-2 text-xs bg-white text-slate-800 focus:outline-none"
+      />
+    </div>
+  );
 }
 
 export default function AdminBar({
@@ -57,6 +125,7 @@ export default function AdminBar({
   dirty,
   editingTarget,
   onChangeEditingTarget,
+  onRenamePreviewField,
   onSaveEditingTarget,
   onStartSaveCurrentAsTemplate,
   onRestoreRemote,
@@ -335,23 +404,21 @@ export default function AdminBar({
           ) : (
             <div className="flex flex-wrap items-center gap-2.5">
               {previewKeys.map((key) => (
-                <label key={key} className="inline-flex items-center gap-1.5">
-                  <span className="text-slate-600 font-medium">{key}</span>
-                  <input
-                    type="text"
-                    value={syncedPreviewData[key] ?? ''}
-                    onChange={(e) =>
-                      onChangeEditingTarget({
-                        ...editingTarget,
-                        previewData: {
-                          ...syncedPreviewData,
-                          [key]: e.target.value,
-                        },
-                      })
-                    }
-                    className="w-28 h-7 px-2 text-xs border border-slate-300 rounded-md bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                  />
-                </label>
+                <PreviewFieldItem
+                  key={key}
+                  fieldKey={key}
+                  value={syncedPreviewData[key] ?? ''}
+                  onRename={onRenamePreviewField}
+                  onChangeValue={(val) =>
+                    onChangeEditingTarget({
+                      ...editingTarget,
+                      previewData: {
+                        ...syncedPreviewData,
+                        [key]: val,
+                      },
+                    })
+                  }
+                />
               ))}
             </div>
           )}

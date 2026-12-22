@@ -26,6 +26,7 @@ import {
   fetchRemoteCatalog,
   loadCatalogDraft,
   packCanvasShapesAsDeco,
+  renameDataField,
   saveCatalogDraft,
   syncPreviewDataForConfig,
 } from './utils/catalog.ts';
@@ -201,14 +202,12 @@ export default function App() {
     setEditingTarget({ kind: 'deco', id: deco.id, label: deco.label });
   };
 
-  const handleAdminRenameDeco = (deco: CatalogShapeDeco) => {
-    const next = window.prompt('請輸入新的裝飾名稱：', deco.label);
-    if (next === null || !next.trim()) return;
-    const trimmed = next.trim();
-    commitCatalog((prev) => ({
-      ...prev,
-      shapeDecos: prev.shapeDecos.map((d) => (d.id === deco.id ? { ...d, label: trimmed } : d)),
-    }));
+  const handleRenamePreviewField = (oldKey: string, newKey: string) => {
+    if (editingTarget?.kind !== 'template') return;
+    const renamed = renameDataField(state.badgeConfig, editingTarget.previewData, oldKey, newKey);
+    if (!renamed) return;
+    updateState({ badgeConfig: renamed.badgeConfig });
+    setEditingTarget({ ...editingTarget, previewData: renamed.previewData });
   };
 
   const handleSaveEditingTarget = () => {
@@ -405,6 +404,7 @@ export default function App() {
           dirty={catalogDirty}
           editingTarget={editingTarget}
           onChangeEditingTarget={setEditingTarget}
+          onRenamePreviewField={handleRenamePreviewField}
           onSaveEditingTarget={handleSaveEditingTarget}
           onStartSaveCurrentAsTemplate={handleStartSaveCurrentAsTemplate}
           onRestoreRemote={async () => {
@@ -486,7 +486,6 @@ export default function App() {
             isAdminMode={isAdminMode}
             onAdminPackDeco={handleAdminPackDeco}
             onAdminEditDeco={handleAdminEditDeco}
-            onAdminRenameDeco={handleAdminRenameDeco}
             onAdminDeleteDeco={(id) =>
               commitCatalog((prev) => ({
                 ...prev,

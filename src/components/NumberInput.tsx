@@ -7,6 +7,7 @@ interface NumberInputProps {
   max?: number;
   className?: string;
   step?: number;
+  decimals?: number;
   placeholder?: string;
   id?: string;
   disabled?: boolean;
@@ -14,12 +15,10 @@ interface NumberInputProps {
   'aria-label'?: string;
 }
 
-function roundToStepPrecision(val: number, step: number): number {
-  const stepStr = String(step);
-  const dotIndex = stepStr.indexOf('.');
-  if (dotIndex === -1) return Math.round(val * 1000) / 1000;
-  const decimals = stepStr.length - dotIndex - 1;
-  return Number(val.toFixed(decimals));
+function roundToDecimals(val: number, decimals: number): number {
+  const factor = 10 ** decimals;
+  const rounded = Math.round(val * factor) / factor;
+  return Object.is(rounded, -0) ? 0 : rounded;
 }
 
 export default function NumberInput({
@@ -29,6 +28,7 @@ export default function NumberInput({
   max = Infinity,
   className = '',
   step = 1,
+  decimals = 1,
   placeholder = '',
   id,
   disabled = false,
@@ -59,14 +59,14 @@ export default function NumberInput({
       return;
     }
 
-    const rounded = roundToStepPrecision(parsed, step);
+    const rounded = roundToDecimals(parsed, decimals);
     if (rounded !== value) {
       onChange(rounded);
     }
   };
 
-  const commit = () => {
-    const trimmed = localValue.trim();
+  const commit = (e: React.FocusEvent<HTMLInputElement>) => {
+    const trimmed = e.currentTarget.value.trim();
     if (trimmed === '' || trimmed === '-' || trimmed === '.') {
       setLocalValue(String(value));
       return;
@@ -80,7 +80,7 @@ export default function NumberInput({
 
     if (parsed < min) parsed = min;
     if (parsed > max) parsed = max;
-    parsed = roundToStepPrecision(parsed, step);
+    parsed = roundToDecimals(parsed, decimals);
 
     setLocalValue(String(parsed));
     if (parsed !== value) {
@@ -89,6 +89,18 @@ export default function NumberInput({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const parsed = parseFloat(localValue);
+      const base = Number.isFinite(parsed) ? parsed : value;
+      const delta = e.key === 'ArrowUp' ? step : -step;
+      const next = roundToDecimals(Math.min(max, Math.max(min, base + delta)), decimals);
+      setLocalValue(String(next));
+      if (next !== value) {
+        onChange(next);
+      }
+      return;
+    }
     if (e.key === 'Enter') {
       e.currentTarget.blur();
     } else if (e.key === 'Escape') {

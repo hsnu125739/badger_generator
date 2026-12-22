@@ -31,10 +31,14 @@ import Step2Inspector, { readImageFile, type TemplateMsg } from './Step2Inspecto
 import {
   SCALE,
   SHAPE_LABELS,
+  computeRotatedResize,
   computeSnap,
   createBadgeElement,
   createId,
+  getRotatedResizeCursor,
   normalizeZOrder,
+  type ResizeHandleDir,
+  type ResizeRect,
 } from '../utils/badge.ts';
 import { EXTENDED_FONT_OPTIONS, type FontOption } from '../utils/fonts.ts';
 
@@ -48,7 +52,6 @@ interface Props {
   isAdminMode?: boolean;
   onAdminPackDeco?: () => void;
   onAdminEditDeco?: (deco: CatalogShapeDeco) => void;
-  onAdminRenameDeco?: (deco: CatalogShapeDeco) => void;
   onAdminDeleteDeco?: (id: string) => void;
   onAdminMoveDeco?: (id: string, dir: -1 | 1) => void;
 }
@@ -77,7 +80,6 @@ export default function Step2({
   isAdminMode = false,
   onAdminPackDeco,
   onAdminEditDeco,
-  onAdminRenameDeco,
   onAdminDeleteDeco,
   onAdminMoveDeco,
 }: Props) {
@@ -94,6 +96,7 @@ export default function Step2({
   const [showGuides, setShowGuides] = useState(true);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [snapGuides, setSnapGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
+  const [resizeDraft, setResizeDraft] = useState<(ResizeRect & { id: string }) | null>(null);
   const [templateMsg, setTemplateMsg] = useState<TemplateMsg>(null);
 
   const [historyCounts, setHistoryCounts] = useState({ past: 0, future: 0 });
@@ -108,8 +111,12 @@ export default function Step2({
   const shapeMenuRef = useRef<HTMLDivElement>(null);
   const badgeConfigRef = useRef(badgeConfig);
   const printConfigRef = useRef(printConfig);
+  const dragMovedRef = useRef(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
   badgeConfigRef.current = badgeConfig;
   printConfigRef.current = printConfig;
+
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
 
   const allFontOptions = useMemo(
     () => [...EXTENDED_FONT_OPTIONS, ...customFonts],
@@ -241,11 +248,26 @@ export default function Step2({
   }, [updateState, syncHistoryCounts]);
 
   const handleAddElement = (type: 'text' | 'data') => {
+    let content = '固定文字';
+    if (type === 'data') {
+      if (isAdminMode || activeColumns.length === 0) {
+        const input = window.prompt(
+          '請輸入此資料欄位的標題（例如：姓名、單位、職稱）：',
+          activeColumns[0] || '資料欄位',
+        );
+        if (input === null) return;
+        const trimmed = input.trim();
+        if (!trimmed) return;
+        content = trimmed;
+      } else {
+        content = activeColumns[0];
+      }
+    }
     const count = badgeConfigRef.current.elements.length;
     const offset = (count % 6) * 12;
     const newElement = createBadgeElement({
       type,
-      content: type === 'text' ? '固定文字' : activeColumns[0] || '資料欄位',
+      content,
       x: Math.min(Math.max(0, badgePxWidth - 120), 20 + offset),
       y: Math.min(Math.max(0, badgePxHeight - 40), 20 + offset),
       width: 120,
@@ -714,13 +736,22 @@ export default function Step2({
                 }}
                 renderElement={(el, displayText) => {
                   const isSelected = el.id === selectedId;
+                  const canResize = el.type !== 'image';
+                  const activeResize = resizeDraft && resizeDraft.id === el.id ? resizeDraft : null;
+                  const box = activeResize ?? el;
+                  const renderedEl = activeResize ? { ...el, ...activeResize } : el;
+                  const rotation = el.rotation ?? 0;
                   const isBottomWhileMultiple =
                     badgeConfig.elements.length > 1 && el.zIndex < badgeConfig.elements.length;
-                  const placeTagBelow = el.y < 28 * invZoom;
-                  const handleOffset = -4 * invZoom;
+                  const placeTagBelow = box.y < 28 * invZoom;
                   const handleSize = 8 * invZoom;
+                  const cornerHit = 12 * invZoom;
+                  const edgeOut = 3 * invZoom;
+                  const edgeInY = Math.min(3 * invZoom, box.height / 4);
+                  const edgeInX = Math.min(3 * invZoom, box.width / 4);
                   const strokeW = Math.max(1, 2 * invZoom);
                   const whiteHaloW = strokeW + Math.max(0.75, 1.25 * invZoom);
+                  const borderW = Math.max(0.75, 1.5 * invZoom);
                   const snapAt = (x: number, y: number) =>
                     computeSnap(
                       { x, y, width: el.width, height: el.height },
@@ -730,16 +761,154 @@ export default function Step2({
                       5 * invZoom,
                     );
 
+                  const startResize = (dir: ResizeHandleDir) => (e: React.PointerEvent) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    resizeCleanupRef.current?.();
+                    setSelectedId(el.id);
+
+                    const start: ResizeRect = { x: el.x, y: el.y, width: el.width, height: el.height };
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+                    const zoom = effectiveZoom;
+                    let latest = start;
+                    let moved = false;
+
+                    const onMove = (ev: PointerEvent) => {
+                      const dx = (ev.clientX - startX) / zoom;
+                      const dy = (ev.clientY - startY) / zoom;
+                      latest = computeRotatedResize(start, rotation, dir, dx, dy);
+                      moved = true;
+                      setResizeDraft({ id: el.id, ...latest });
+                    };
+
+                    const cleanup = () => {
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', onUp);
+                      window.removeEventListener('pointercancel', onCancel);
+                      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
+                    };
+
+                    const onUp = () => {
+                      cleanup();
+                      setResizeDraft(null);
+                      if (moved) handleUpdateElement(el.id, latest);
+                    };
+
+                    const onCancel = () => {
+                      cleanup();
+                      setResizeDraft(null);
+                    };
+
+                    resizeCleanupRef.current = cleanup;
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                    window.addEventListener('pointercancel', onCancel);
+                  };
+
+                  const handleBindings = (dir: ResizeHandleDir) => ({
+                    'data-resize-handle': dir,
+                    onMouseDown: (e: React.MouseEvent) => e.stopPropagation(),
+                    onTouchStart: (e: React.TouchEvent) => e.stopPropagation(),
+                    onPointerDown: startResize(dir),
+                  });
+
+                  const edgeHandles: {
+                    dir: ResizeHandleDir;
+                    style: React.CSSProperties;
+                    showPill: boolean;
+                    pillStyle: React.CSSProperties;
+                  }[] = [
+                    {
+                      dir: 'top',
+                      style: {
+                        top: -edgeOut,
+                        left: 0,
+                        right: 0,
+                        height: edgeOut + edgeInY,
+                      },
+                      showPill: box.width >= 24 * invZoom,
+                      pillStyle: {
+                        width: Math.min(16 * invZoom, box.width * 0.4),
+                        height: 6 * invZoom,
+                        top: edgeOut - 3 * invZoom,
+                      },
+                    },
+                    {
+                      dir: 'bottom',
+                      style: {
+                        bottom: -edgeOut,
+                        left: 0,
+                        right: 0,
+                        height: edgeOut + edgeInY,
+                      },
+                      showPill: box.width >= 24 * invZoom,
+                      pillStyle: {
+                        width: Math.min(16 * invZoom, box.width * 0.4),
+                        height: 6 * invZoom,
+                        bottom: edgeOut - 3 * invZoom,
+                      },
+                    },
+                    {
+                      dir: 'left',
+                      style: {
+                        left: -edgeOut,
+                        top: 0,
+                        bottom: 0,
+                        width: edgeOut + edgeInX,
+                      },
+                      showPill: box.height >= 24 * invZoom,
+                      pillStyle: {
+                        height: Math.min(16 * invZoom, box.height * 0.4),
+                        width: 6 * invZoom,
+                        left: edgeOut - 3 * invZoom,
+                      },
+                    },
+                    {
+                      dir: 'right',
+                      style: {
+                        right: -edgeOut,
+                        top: 0,
+                        bottom: 0,
+                        width: edgeOut + edgeInX,
+                      },
+                      showPill: box.height >= 24 * invZoom,
+                      pillStyle: {
+                        height: Math.min(16 * invZoom, box.height * 0.4),
+                        width: 6 * invZoom,
+                        right: edgeOut - 3 * invZoom,
+                      },
+                    },
+                  ];
+
+                  const cornerHandles: { dir: ResizeHandleDir; style: React.CSSProperties }[] = [
+                    { dir: 'topLeft', style: { top: -cornerHit / 2, left: -cornerHit / 2 } },
+                    { dir: 'topRight', style: { top: -cornerHit / 2, right: -cornerHit / 2 } },
+                    { dir: 'bottomLeft', style: { bottom: -cornerHit / 2, left: -cornerHit / 2 } },
+                    { dir: 'bottomRight', style: { bottom: -cornerHit / 2, right: -cornerHit / 2 } },
+                  ];
+
                   return (
                     <Rnd
                       scale={effectiveZoom}
-                      size={{ width: el.width, height: el.height }}
-                      position={{ x: el.x, y: el.y }}
+                      size={{ width: box.width, height: box.height }}
+                      position={{ x: box.x, y: box.y }}
                       minWidth={4}
                       minHeight={4}
-                      enableResizing={el.type !== 'image'}
-                      onDragStart={() => setSelectedId(el.id)}
+                      enableResizing={false}
+                      onDragStart={() => {
+                        dragMovedRef.current = false;
+                        setSelectedId(el.id);
+                      }}
                       onDrag={(_e, d) => {
+                        if (
+                          !dragMovedRef.current &&
+                          Math.abs(d.x - el.x) < 1 &&
+                          Math.abs(d.y - el.y) < 1
+                        ) {
+                          return;
+                        }
+                        dragMovedRef.current = true;
                         if (!showGuides) {
                           if (snapGuides.x.length || snapGuides.y.length) {
                             setSnapGuides({ x: [], y: [] });
@@ -756,49 +925,45 @@ export default function Step2({
                             : { x: snap.guidesX, y: snap.guidesY },
                         );
                       }}
-                      onResizeStart={() => setSelectedId(el.id)}
                       onDragStop={(_e, d) => {
-                        const pos = showGuides ? snapAt(d.x, d.y) : d;
                         setSnapGuides({ x: [], y: [] });
+                        if (!dragMovedRef.current) return;
+                        dragMovedRef.current = false;
+                        const pos = showGuides ? snapAt(d.x, d.y) : d;
                         handleUpdateElement(el.id, { x: Math.round(pos.x), y: Math.round(pos.y) });
-                      }}
-                      onResizeStop={(_e, _direction, ref, _delta, position) => {
-                        handleUpdateElement(el.id, {
-                          width: Math.max(4, Math.round(parseFloat(ref.style.width))),
-                          height: Math.max(4, Math.round(parseFloat(ref.style.height))),
-                          x: Math.round(position.x),
-                          y: Math.round(position.y),
-                        });
                       }}
                       style={{
                         zIndex: isSelected ? 9999 : Math.max(1, el.zIndex),
-                      }}
-                      onPointerDown={(e: React.PointerEvent) => {
-                        e.stopPropagation();
-                        setSelectedId(el.id);
+                        pointerEvents: 'none',
                       }}
                     >
-                      {/* 內層旋轉容器：避免 rotate() 干擾 react-rnd 的 translate() 定位 */}
+                      {/* 內層旋轉容器：視覺、點選與 8 向縮放控制點皆隨 rotate() 同步 */}
                       <div
+                        onPointerDown={(e: React.PointerEvent) => {
+                          e.stopPropagation();
+                          setSelectedId(el.id);
+                        }}
                         className={`w-full h-full relative ${
                           isSelected ? '' : 'hover:ring-1 hover:ring-slate-400/70'
                         }`}
                         style={{
-                          transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                          pointerEvents: 'auto',
+                          cursor: 'move',
+                          transform: rotation ? `rotate(${rotation}deg)` : undefined,
                           transformOrigin: 'center center',
                           boxShadow: isSelected
                             ? `0 0 0 ${strokeW}px #4f46e5, 0 0 0 ${whiteHaloW}px rgba(255,255,255,0.92), 0 ${6 * invZoom}px ${18 * invZoom}px rgba(15,23,42,0.22)`
                             : undefined,
                         }}
                       >
-                        <ElementContent element={el} displayText={displayText} />
+                        <ElementContent element={renderedEl} displayText={displayText} />
                         {isSelected && (
                           <>
                             <div
                               aria-hidden="true"
                               className="pointer-events-none absolute flex items-center whitespace-nowrap rounded bg-indigo-600 text-white font-semibold shadow-sm"
                               style={{
-                                left: `${el.x < 0 ? -el.x + 2 * invZoom : 0}px`,
+                                left: `${box.x < 0 ? -box.x + 2 * invZoom : 0}px`,
                                 top: placeTagBelow ? '100%' : undefined,
                                 bottom: placeTagBelow ? undefined : '100%',
                                 marginTop: placeTagBelow ? `${6 * invZoom}px` : undefined,
@@ -813,26 +978,64 @@ export default function Step2({
                                 : `選取中 · #${el.zIndex}`}
                             </div>
 
-                            {[
-                              { top: handleOffset, left: handleOffset },
-                              { top: handleOffset, right: handleOffset },
-                              { bottom: handleOffset, left: handleOffset },
-                              { bottom: handleOffset, right: handleOffset },
-                            ].map((pos, idx) => (
-                              <span
-                                key={idx}
-                                aria-hidden="true"
-                                className="pointer-events-none absolute bg-white"
-                                style={{
-                                  ...pos,
-                                  width: `${handleSize}px`,
-                                  height: `${handleSize}px`,
-                                  border: `${Math.max(0.75, 1.5 * invZoom)}px solid #4f46e5`,
-                                  borderRadius: `${2 * invZoom}px`,
-                                  boxSizing: 'border-box',
-                                }}
-                              />
-                            ))}
+                            {canResize && (
+                              <>
+                                {edgeHandles.map(({ dir, style, showPill, pillStyle }) => (
+                                  <div
+                                    key={dir}
+                                    {...handleBindings(dir)}
+                                    className="absolute flex items-center justify-center"
+                                    style={{
+                                      ...style,
+                                      zIndex: 1,
+                                      cursor: getRotatedResizeCursor(dir, rotation),
+                                      touchAction: 'none',
+                                    }}
+                                  >
+                                    {showPill && (
+                                      <span
+                                        aria-hidden="true"
+                                        className="pointer-events-none absolute bg-white"
+                                        style={{
+                                          ...pillStyle,
+                                          border: `${borderW}px solid #4f46e5`,
+                                          borderRadius: `${999}px`,
+                                          boxSizing: 'border-box',
+                                        }}
+                                      />
+                                    )}
+                                  </div>
+                                ))}
+
+                                {cornerHandles.map(({ dir, style }) => (
+                                  <div
+                                    key={dir}
+                                    {...handleBindings(dir)}
+                                    className="absolute flex items-center justify-center"
+                                    style={{
+                                      ...style,
+                                      width: `${cornerHit}px`,
+                                      height: `${cornerHit}px`,
+                                      zIndex: 2,
+                                      cursor: getRotatedResizeCursor(dir, rotation),
+                                      touchAction: 'none',
+                                    }}
+                                  >
+                                    <span
+                                      aria-hidden="true"
+                                      className="pointer-events-none bg-white block"
+                                      style={{
+                                        width: `${handleSize}px`,
+                                        height: `${handleSize}px`,
+                                        border: `${borderW}px solid #4f46e5`,
+                                        borderRadius: `${2 * invZoom}px`,
+                                        boxSizing: 'border-box',
+                                      }}
+                                    />
+                                  </div>
+                                ))}
+                              </>
+                            )}
                           </>
                         )}
                       </div>
@@ -854,7 +1057,6 @@ export default function Step2({
         isAdminMode={isAdminMode}
         onAdminPackDeco={onAdminPackDeco}
         onAdminEditDeco={onAdminEditDeco}
-        onAdminRenameDeco={onAdminRenameDeco}
         onAdminDeleteDeco={onAdminDeleteDeco}
         onAdminMoveDeco={onAdminMoveDeco}
         selectedElement={selectedElement}

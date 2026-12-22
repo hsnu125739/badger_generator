@@ -836,3 +836,83 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
 
   return { version: 1, badgeConfig, printConfig };
 }
+
+export type ResizeHandleDir =
+  | 'top'
+  | 'right'
+  | 'bottom'
+  | 'left'
+  | 'topLeft'
+  | 'topRight'
+  | 'bottomLeft'
+  | 'bottomRight';
+
+export interface ResizeRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const HANDLE_AXIS: Record<ResizeHandleDir, readonly [hx: -1 | 0 | 1, hy: -1 | 0 | 1]> = {
+  top: [0, -1],
+  right: [1, 0],
+  bottom: [0, 1],
+  left: [-1, 0],
+  topLeft: [-1, -1],
+  topRight: [1, -1],
+  bottomLeft: [-1, 1],
+  bottomRight: [1, 1],
+};
+
+const HANDLE_BASE_ANGLE: Record<ResizeHandleDir, number> = {
+  right: 0,
+  bottomRight: 45,
+  bottom: 90,
+  bottomLeft: 135,
+  left: 180,
+  topLeft: 225,
+  top: 270,
+  topRight: 315,
+};
+
+const ROTATED_CURSORS = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'] as const;
+
+/** 依元件旋轉角度將畫布拖曳位移投影至區域軸，固定對側邊／角計算新矩形 */
+export function computeRotatedResize(
+  start: ResizeRect,
+  rotationDeg: number,
+  dir: ResizeHandleDir,
+  dxCanvas: number,
+  dyCanvas: number,
+  minSize = 4,
+): ResizeRect {
+  const [hx, hy] = HANDLE_AXIS[dir];
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  const du = dxCanvas * cos + dyCanvas * sin;
+  const dv = -dxCanvas * sin + dyCanvas * cos;
+
+  const width = hx !== 0 ? Math.round(Math.max(minSize, start.width + hx * du)) : start.width;
+  const height = hy !== 0 ? Math.round(Math.max(minSize, start.height + hy * dv)) : start.height;
+  const dw = width - start.width;
+  const dh = height - start.height;
+
+  const cx = start.x + start.width / 2 + (hx * dw * cos - hy * dh * sin) / 2;
+  const cy = start.y + start.height / 2 + (hx * dw * sin + hy * dh * cos) / 2;
+
+  return {
+    x: Math.round(cx - width / 2),
+    y: Math.round(cy - height / 2),
+    width,
+    height,
+  };
+}
+
+/** 依控制點方向與旋轉角度回傳最貼近的 CSS 縮放游標 */
+export function getRotatedResizeCursor(dir: ResizeHandleDir, rotationDeg: number): string {
+  const angle = (((HANDLE_BASE_ANGLE[dir] + rotationDeg) % 180) + 180) % 180;
+  return ROTATED_CURSORS[Math.round(angle / 45) % 4];
+}

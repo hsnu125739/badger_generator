@@ -6,10 +6,12 @@ import {
   buildWavePath,
   calculatePrintLayout,
   colorToHexInput,
+  computeRotatedResize,
   computeSnap,
   createBadgeElement,
   decodeCsvBuffer,
   getCropMarkSegments,
+  getRotatedResizeCursor,
   hexToOutputColor,
   hslaToHex,
   hslaToString,
@@ -34,6 +36,7 @@ import {
   instantiateShapeDeco,
   packCanvasShapesAsDeco,
   parseCatalogJson,
+  renameDataField,
   syncPreviewDataForConfig,
 } from '../src/utils/catalog.ts';
 import {
@@ -858,6 +861,52 @@ describe('catalog management', () => {
 
     // 無形狀時應拋錯
     assert.throws(() => packCanvasShapesAsDeco('empty', '空', INITIAL_BADGE_CONFIG), /沒有任何形狀/);
+
+    // 調換圖層後打包與套用皆維持 zIndex 由底到頂順序（即使陣列順序與 zIndex 相反）
+    const flippedCfg = {
+      ...INITIAL_BADGE_CONFIG,
+      width: 90,
+      height: 54,
+      elements: [
+        createBadgeElement({ type: 'shape', content: '原本在下後來置頂', shapeKind: 'rect', x: 0, y: 0, width: 100, height: 40, zIndex: 2 }),
+        createBadgeElement({ type: 'shape', content: '原本在上後來置底', shapeKind: 'ellipse', x: 10, y: 10, width: 40, height: 40, zIndex: 1 }),
+      ],
+    };
+    const packedFlipped = packCanvasShapesAsDeco('flipped', '順序測試', flippedCfg);
+    assert.deepEqual(
+      packedFlipped.elements.map((e) => [e.content, e.zIndex]),
+      [
+        ['原本在上後來置底', 1],
+        ['原本在下後來置頂', 2],
+      ],
+    );
+    // 即使舊版資料陣列未依 zIndex 排序，instantiateShapeDeco 仍應還原正確順序
+    const legacyUnordered = {
+      ...packedFlipped,
+      elements: [packedFlipped.elements[1], packedFlipped.elements[0]],
+    };
+    const instantiated = instantiateShapeDeco(legacyUnordered, 90, 54);
+    assert.deepEqual(
+      instantiated.map((e) => [e.content, e.zIndex]),
+      [
+        ['原本在上後來置底', 1],
+        ['原本在下後來置頂', 2],
+      ],
+    );
+    // 模擬套用到已有文字元素的畫布：裝飾內部順序保留，且整體墊在既有文字下方
+    const existingText = createBadgeElement({ type: 'text', content: '姓名', x: 0, y: 0, width: 100, height: 30, zIndex: 1 });
+    const merged = normalizeZOrder([
+      ...instantiated.map((el, idx) => ({ ...el, zIndex: idx - instantiated.length })),
+      existingText,
+    ]);
+    assert.deepEqual(
+      merged.map((e) => [e.content, e.zIndex]),
+      [
+        ['原本在上後來置底', 1],
+        ['原本在下後來置頂', 2],
+        ['姓名', 3],
+      ],
+    );
   });
 
   it('syncPreviewDataForConfig 保留既有示範值並補齊新增資料欄', () => {
@@ -870,5 +919,95 @@ describe('catalog management', () => {
     };
     const synced = syncPreviewDataForConfig(cfg, { 姓名: '自訂示範名', 已刪除欄: 'x' });
     assert.deepEqual(synced, { 姓名: '自訂示範名', 桌號: '桌號' });
+  });
+
+  it('renameDataField 同步更名畫布資料欄位與示範資料鍵名，且不覆蓋既有同名欄位', () => {
+    const cfg = {
+      ...INITIAL_BADGE_CONFIG,
+      elements: [
+        createBadgeElement({ type: 'data', content: '編號', x: 0, y: 0, width: 80, height: 30 }),
+        createBadgeElement({ type: 'data', content: '姓名', x: 0, y: 40, width: 100, height: 30 }),
+        createBadgeElement({ type: 'text', content: '編號', x: 0, y: 80, width: 80, height: 30 }),
+      ],
+    };
+    const renamed = renameDataField(cfg, { 編號: 'A-01', 姓名: '王小明' }, '編號', ' 桌號 ');
+    assert.ok(renamed);
+    assert.equal(renamed.badgeConfig.elements[0].content, '桌號');
+    assert.equal(renamed.badgeConfig.elements[1].content, '姓名');
+    assert.equal(renamed.badgeConfig.elements[2].content, '編號'); // 純文字不受影響
+    assert.deepEqual(renamed.previewData, { 桌號: 'A-01', 姓名: '王小明' });
+
+    // 合併至既有同名欄位時保留目標既有示範值
+    const merged = renameDataField(
+      renamed.badgeConfig,
+      renamed.previewData,
+      '桌號',
+      '姓名',
+    );
+    assert.ok(merged);
+    assert.equal(merged.badgeConfig.elements[0].content, '姓名');
+    assert.deepEqual(merged.previewData, { 姓名: '王小明' });
+
+    // 空字串或未變更回傳 null
+    assert.equal(renameDataField(cfg, {}, '編號', '   '), null);
+    assert.equal(renameDataField(cfg, {}, '編號', '編號'), null);
+  });
+});
+
+describe('rotated resize helpers', () => {
+  it('computeRotatedResize 在 0°、90°、180° 與 45° 下固定對側邊角並正確計算尺寸', () => {
+    const start = { x: 100, y: 100, width: 100, height: 40 };
+
+    // 0°：拉右側往右 +20 → 左緣固定於 100，寬變 120
+    assert.deepEqual(computeRotatedResize(start, 0, 'right', 20, 0), {
+      x: 100,
+      y: 100,
+      width: 120,
+      height: 40,
+    });
+    // 0°：拉左側往左 -20 → 右緣固定於 200，寬變 120，x 變 80
+    assert.deepEqual(computeRotatedResize(start, 0, 'left', -20, 0), {
+      x: 80,
+      y: 100,
+      width: 120,
+      height: 40,
+    });
+
+    // 90°（順時針）：local right 朝下 (+y)，往下拉 +20 → 寬度增加 20，上緣視覺錨點固定
+    const r90 = computeRotatedResize(start, 90, 'right', 0, 20);
+    assert.equal(r90.width, 120);
+    assert.equal(r90.height, 40);
+    // 視覺頂端 = cy - width/2：原本 120 - 50 = 70，拉完應維持 70
+    assert.equal(r90.y + r90.height / 2 - r90.width / 2, 70);
+
+    // 180°：local right 朝左 (-x)，往左拉 -30 → 寬度增加 30，視覺右緣固定
+    const r180 = computeRotatedResize(start, 180, 'right', -30, 0);
+    assert.equal(r180.width, 130);
+    assert.equal(r180.x + r180.width, 200);
+
+    // 45°：沿旋轉後 local right 軸 (cos45, sin45) 拉動 20px → 寬度增加 20、高度不變、左邊中點固定
+    const d = 20 / Math.SQRT2;
+    const r45 = computeRotatedResize(start, 45, 'right', d, d);
+    assert.equal(r45.width, 120);
+    assert.equal(r45.height, 40);
+    const anchorBefore = {
+      x: start.x + start.width / 2 - (start.width / 2) * Math.SQRT1_2,
+      y: start.y + start.height / 2 - (start.width / 2) * Math.SQRT1_2,
+    };
+    const anchorAfter = {
+      x: r45.x + r45.width / 2 - (r45.width / 2) * Math.SQRT1_2,
+      y: r45.y + r45.height / 2 - (r45.width / 2) * Math.SQRT1_2,
+    };
+    assert.ok(Math.abs(anchorAfter.x - anchorBefore.x) <= 1);
+    assert.ok(Math.abs(anchorAfter.y - anchorBefore.y) <= 1);
+  });
+
+  it('getRotatedResizeCursor 依旋轉角度切換正確的游標方向', () => {
+    assert.equal(getRotatedResizeCursor('right', 0), 'ew-resize');
+    assert.equal(getRotatedResizeCursor('right', 45), 'nwse-resize');
+    assert.equal(getRotatedResizeCursor('right', 90), 'ns-resize');
+    assert.equal(getRotatedResizeCursor('right', 135), 'nesw-resize');
+    assert.equal(getRotatedResizeCursor('right', -45), 'nesw-resize');
+    assert.equal(getRotatedResizeCursor('topLeft', 90), 'nesw-resize');
   });
 });

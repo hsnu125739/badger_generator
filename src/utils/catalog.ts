@@ -82,6 +82,36 @@ export function syncPreviewDataForConfig(
   return next;
 }
 
+/** 同步更名畫布中指定資料欄位與示範資料鍵名（若新名稱已存在則保留既有示範值） */
+export function renameDataField(
+  badgeConfig: BadgeConfig,
+  existingPreview: Record<string, string>,
+  oldKey: string,
+  rawNewKey: string,
+): { badgeConfig: BadgeConfig; previewData: Record<string, string> } | null {
+  const newKey = rawNewKey.trim();
+  if (!newKey || newKey === oldKey) return null;
+
+  const synced = syncPreviewDataForConfig(badgeConfig, existingPreview);
+  const nextElements = badgeConfig.elements.map((el) =>
+    el.type === 'data' && el.content === oldKey ? { ...el, content: newKey } : el,
+  );
+  const nextPreview: Record<string, string> = {};
+  for (const [k, v] of Object.entries(synced)) {
+    if (k === oldKey) {
+      if (!Object.prototype.hasOwnProperty.call(synced, newKey)) {
+        nextPreview[newKey] = v;
+      }
+    } else {
+      nextPreview[k] = v;
+    }
+  }
+  return {
+    badgeConfig: { ...badgeConfig, elements: nextElements },
+    previewData: nextPreview,
+  };
+}
+
 /** 在載入／匯入邊界驗證整份目錄 JSON */
 export function parseCatalogJson(raw: unknown): CatalogData {
   if (typeof raw !== 'object' || raw === null) {
@@ -213,15 +243,20 @@ export function applyTemplateWithColumns(
   };
 }
 
-/** 將畫布上所有 shape 元素打包為單一形狀裝飾 */
+/** 將畫布上所有 shape 元素打包為單一形狀裝飾（依 zIndex 由底到頂排序） */
 export function packCanvasShapesAsDeco(
   id: string,
   label: string,
   badgeConfig: BadgeConfig,
 ): CatalogShapeDeco {
-  const shapes = normalizeZOrder(
-    badgeConfig.elements.filter((el) => el.type === 'shape'),
-  ).map(({ decoId: _decoId, ...rest }) => ({ ...rest }));
+  const shapes = badgeConfig.elements
+    .filter((el) => el.type === 'shape')
+    .map((el, index) => ({ el, index }))
+    .sort((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.index - b.index)
+    .map(({ el }, idx) => {
+      const { decoId: _decoId, ...rest } = el;
+      return { ...rest, zIndex: idx + 1 };
+    });
   if (shapes.length === 0) {
     throw new Error('畫布上目前沒有任何形狀物件，請先新增形狀再打包');
   }
@@ -234,7 +269,7 @@ export function packCanvasShapesAsDeco(
   };
 }
 
-/** 依目標名牌尺寸等比例建立形狀裝飾元素（附帶 decoId 供面板多選切換） */
+/** 依目標名牌尺寸等比例建立形狀裝飾元素（維持 zIndex 由底到頂順序，附帶 decoId 供面板多選切換） */
 export function instantiateShapeDeco(
   deco: CatalogShapeDeco,
   targetWidthMm: number,
@@ -242,15 +277,20 @@ export function instantiateShapeDeco(
 ): BadgeElement[] {
   const sx = targetWidthMm / Math.max(1, deco.baseWidth);
   const sy = targetHeightMm / Math.max(1, deco.baseHeight);
-  return deco.elements.map((el) => ({
-    ...el,
-    id: createId(),
-    decoId: deco.id,
-    x: Math.round(el.x * sx),
-    y: Math.round(el.y * sy),
-    width: Math.max(4, Math.round(el.width * sx)),
-    height: Math.max(4, Math.round(el.height * sy)),
-  }));
+  const round1 = (v: number) => Math.round(v * 10) / 10;
+  return deco.elements
+    .map((el, index) => ({ el, index }))
+    .sort((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.index - b.index)
+    .map(({ el }, idx) => ({
+      ...el,
+      id: createId(),
+      decoId: deco.id,
+      zIndex: idx + 1,
+      x: round1(el.x * sx),
+      y: round1(el.y * sy),
+      width: Math.max(4, round1(el.width * sx)),
+      height: Math.max(4, round1(el.height * sy)),
+    }));
 }
 
 export function saveCatalogDraft(catalog: CatalogData): void {

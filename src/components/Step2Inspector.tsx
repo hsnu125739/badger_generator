@@ -137,7 +137,6 @@ interface Props {
   isAdminMode?: boolean;
   onAdminPackDeco?: () => void;
   onAdminEditDeco?: (deco: CatalogShapeDeco) => void;
-  onAdminRenameDeco?: (deco: CatalogShapeDeco) => void;
   onAdminDeleteDeco?: (id: string) => void;
   onAdminMoveDeco?: (id: string, dir: -1 | 1) => void;
   selectedElement: BadgeElement | undefined;
@@ -166,7 +165,6 @@ export default function Step2Inspector({
   isAdminMode = false,
   onAdminPackDeco,
   onAdminEditDeco,
-  onAdminRenameDeco,
   onAdminDeleteDeco,
   onAdminMoveDeco,
   selectedElement,
@@ -298,7 +296,7 @@ export default function Step2Inspector({
     onCommitBadgeConfig((prev) => ({
       ...prev,
       elements: normalizeZOrder([
-        ...created.map((el) => ({ ...el, zIndex: 0 })),
+        ...created.map((el, idx) => ({ ...el, zIndex: idx - created.length })),
         ...prev.elements,
       ]),
     }));
@@ -462,7 +460,6 @@ export default function Step2Inspector({
                     value={badgeConfig.width}
                     min={5}
                     max={500}
-                    step={0.1}
                     onChange={(val) => commitBadgeSize(val, badgeConfig.height)}
                     className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                   />
@@ -474,7 +471,6 @@ export default function Step2Inspector({
                     value={badgeConfig.height}
                     min={5}
                     max={500}
-                    step={0.1}
                     onChange={(val) => commitBadgeSize(badgeConfig.width, val)}
                     className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                   />
@@ -666,7 +662,6 @@ export default function Step2Inspector({
                                   value={badgeConfig.backgroundX ?? 0}
                                   min={minX}
                                   max={badgeConfig.width}
-                                  step={0.5}
                                   onChange={(val) =>
                                     onCommitBadgeConfig((prev) => ({ ...prev, backgroundX: val }))
                                   }
@@ -682,7 +677,6 @@ export default function Step2Inspector({
                                   value={badgeConfig.backgroundY ?? 0}
                                   min={minY}
                                   max={badgeConfig.height}
-                                  step={0.5}
                                   onChange={(val) =>
                                     onCommitBadgeConfig((prev) => ({ ...prev, backgroundY: val }))
                                   }
@@ -835,15 +829,6 @@ export default function Step2Inspector({
                                   className="p-0.5 text-amber-800 hover:bg-amber-200/70 rounded cursor-pointer"
                                 >
                                   <Pencil size={10} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onAdminRenameDeco?.(deco)}
-                                  title={`更名「${deco.label}」`}
-                                  aria-label={`更名裝飾「${deco.label}」`}
-                                  className="px-0.5 text-[9px] font-bold text-amber-800 hover:bg-amber-200/70 rounded cursor-pointer"
-                                >
-                                  名
                                 </button>
                                 <button
                                   type="button"
@@ -1037,7 +1022,7 @@ export default function Step2Inspector({
               <>
                 <div>
                   <label htmlFor="el-content" className="block text-xs text-gray-500 mb-1">
-                    內容
+                    {selectedElement.type === 'data' ? '欄位標題' : '內容'}
                   </label>
                   {selectedElement.type === 'text' ? (
                     <textarea
@@ -1049,6 +1034,27 @@ export default function Step2Inspector({
                       }
                       className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none resize-y"
                     />
+                  ) : isAdminMode || columns.length === 0 ? (
+                    <>
+                      <input
+                        id="el-content"
+                        type="text"
+                        list={columns.length > 0 ? 'data-field-columns' : undefined}
+                        value={selectedElement.content}
+                        onChange={(e) =>
+                          onUpdateElement(selectedElement.id, { content: e.target.value })
+                        }
+                        placeholder="輸入資料欄位標題"
+                        className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
+                      />
+                      {columns.length > 0 && (
+                        <datalist id="data-field-columns">
+                          {columns.map((col) => (
+                            <option key={col} value={col} />
+                          ))}
+                        </datalist>
+                      )}
+                    </>
                   ) : (
                     <select
                       id="el-content"
@@ -1176,7 +1182,6 @@ export default function Step2Inspector({
                           id="el-letter-spacing"
                           min={-10}
                           max={40}
-                          step={0.5}
                           disabled={isJustify}
                           title={isJustify ? '分散對齊時自動分配字距，無法手動調整' : undefined}
                           value={selectedElement.letterSpacing ?? 0}
@@ -1424,7 +1429,6 @@ export default function Step2Inspector({
                         id="shape-sw"
                         min={isLine || (isWave && !waveFill) ? 1 : 0}
                         max={40}
-                        step={0.5}
                         value={selectedElement.strokeWidth ?? (isLine || isWave ? 4 : 0)}
                         onChange={(val) =>
                           onUpdateElement(selectedElement.id, { strokeWidth: val })
@@ -1498,6 +1502,7 @@ export default function Step2Inspector({
                           id="shape-wave-count"
                           min={1}
                           max={20}
+                          decimals={0}
                           value={selectedElement.waveCount ?? 2}
                           onChange={(val) =>
                             onUpdateElement(selectedElement.id, { waveCount: Math.round(val) })
@@ -1588,7 +1593,7 @@ export default function Step2Inspector({
                       id="el-x"
                       min={-Math.round(badgePxWidth * 2)}
                       max={Math.round(badgePxWidth * 2)}
-                      value={Math.round(selectedElement.x)}
+                      value={selectedElement.x}
                       onChange={(val) => onUpdateElement(selectedElement.id, { x: val })}
                       className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                     />
@@ -1599,7 +1604,7 @@ export default function Step2Inspector({
                       id="el-y"
                       min={-Math.round(badgePxHeight * 2)}
                       max={Math.round(badgePxHeight * 2)}
-                      value={Math.round(selectedElement.y)}
+                      value={selectedElement.y}
                       onChange={(val) => onUpdateElement(selectedElement.id, { y: val })}
                       className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                     />
@@ -1612,7 +1617,7 @@ export default function Step2Inspector({
                           id="el-w"
                           min={4}
                           max={Math.round(badgePxWidth * 3)}
-                          value={Math.round(selectedElement.width)}
+                          value={selectedElement.width}
                           onChange={(val) => onUpdateElement(selectedElement.id, { width: val })}
                           className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                         />
@@ -1623,7 +1628,7 @@ export default function Step2Inspector({
                           id="el-h"
                           min={4}
                           max={Math.round(badgePxHeight * 3)}
-                          value={Math.round(selectedElement.height)}
+                          value={selectedElement.height}
                           onChange={(val) => onUpdateElement(selectedElement.id, { height: val })}
                           className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                         />

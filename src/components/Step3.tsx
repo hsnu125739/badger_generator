@@ -648,7 +648,6 @@ export default function Step3({ state, updateState }: Props) {
                   <NumberInput
                     id="m-top"
                     min={0}
-                    step={0.5}
                     value={printConfig.marginTop}
                     onChange={(val) => updatePrint({ marginTop: val })}
                     className="w-full h-8 border border-slate-300 rounded-md px-1.5 text-xs text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
@@ -659,7 +658,6 @@ export default function Step3({ state, updateState }: Props) {
                   <NumberInput
                     id="m-bottom"
                     min={0}
-                    step={0.5}
                     value={printConfig.marginBottom}
                     onChange={(val) => updatePrint({ marginBottom: val })}
                     className="w-full h-8 border border-slate-300 rounded-md px-1.5 text-xs text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
@@ -670,7 +668,6 @@ export default function Step3({ state, updateState }: Props) {
                   <NumberInput
                     id="m-left"
                     min={0}
-                    step={0.5}
                     value={printConfig.marginLeft}
                     onChange={(val) => updatePrint({ marginLeft: val })}
                     className="w-full h-8 border border-slate-300 rounded-md px-1.5 text-xs text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
@@ -681,7 +678,6 @@ export default function Step3({ state, updateState }: Props) {
                   <NumberInput
                     id="m-right"
                     min={0}
-                    step={0.5}
                     value={printConfig.marginRight}
                     onChange={(val) => updatePrint({ marginRight: val })}
                     className="w-full h-8 border border-slate-300 rounded-md px-1.5 text-xs text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
@@ -696,7 +692,6 @@ export default function Step3({ state, updateState }: Props) {
                 <NumberInput
                   id="sp-x"
                   min={0}
-                  step={0.5}
                   value={printConfig.spacingX}
                   onChange={(val) => updatePrint({ spacingX: val })}
                   className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
@@ -707,7 +702,6 @@ export default function Step3({ state, updateState }: Props) {
                 <NumberInput
                   id="sp-y"
                   min={0}
-                  step={0.5}
                   value={printConfig.spacingY}
                   onChange={(val) => updatePrint({ spacingY: val })}
                   className="w-full h-8 border border-slate-300 rounded-md px-2 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
@@ -725,6 +719,7 @@ export default function Step3({ state, updateState }: Props) {
                   value={printConfig.extraBlankBadges ?? 0}
                   min={0}
                   max={500}
+                  decimals={0}
                   onChange={(val) => updatePrint({ extraBlankBadges: Math.round(val) })}
                   className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                 />
