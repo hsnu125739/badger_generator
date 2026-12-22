@@ -778,7 +778,29 @@ export default function Step2Inspector({
                                 min={3}
                                 max={24}
                                 unit=" 欄"
-                                onChange={(v) => updateBgPattern({ polyDiag: v }, 'polyDiag')}
+                                onChange={(v) =>
+                                  updateBgPattern(
+                                    {
+                                      polyDiag: v,
+                                      ...(pat.polySkew !== undefined && pat.polySkew > v
+                                        ? { polySkew: v }
+                                        : {}),
+                                    },
+                                    'polyDiag',
+                                  )
+                                }
+                              />
+                              <PatternSlider
+                                id="pat-poly-skew"
+                                label="斜線傾斜"
+                                value={Math.min(
+                                  pat.polyDiag ?? 9,
+                                  pat.polySkew ?? Math.min(pat.polyDiag ?? 9, (pat.polyHoriz ?? 6) / 2),
+                                )}
+                                min={0}
+                                max={pat.polyDiag ?? 9}
+                                step={0.5}
+                                onChange={(v) => updateBgPattern({ polySkew: v }, 'polySkew')}
                               />
                               <PatternSlider
                                 id="pat-poly-rand"

@@ -124,6 +124,7 @@ export function createDefaultBgPattern(
         color2: defaultLowPolyContrast(themeColor),
         polyHoriz: 6,
         polyDiag: 9,
+        polySkew: 3,
         polyRandom: 45,
         centerVeil: 45,
       };
@@ -263,6 +264,7 @@ function buildLowPolySvg(pattern: BgPatternConfig): string {
 
   const hRows = Math.max(2, Math.min(16, Math.round(pattern.polyHoriz ?? 6)));
   const dCols = Math.max(3, Math.min(24, Math.round(pattern.polyDiag ?? 9)));
+  const skew = Math.max(0, Math.min(dCols, pattern.polySkew ?? Math.min(dCols, hRows / 2)));
   const rand = Math.max(0, Math.min(100, pattern.polyRandom ?? 45)) / 100;
   const veil = Math.max(0, Math.min(100, pattern.centerVeil ?? 45)) / 100;
 
@@ -300,30 +302,84 @@ function buildLowPolySvg(pattern: BgPatternConfig): string {
       .join('')}`;
   };
 
+  // 以 Sutherland–Hodgman 半平面裁切將橫帶 [0,W]×[y0,y1] 與雙斜線家族交織為任意凸多邊形
+  const clipHalfPlane = (
+    poly: [number, number][],
+    fn: (p: [number, number]) => number,
+  ): [number, number][] => {
+    const out: [number, number][] = [];
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % n];
+      const fa = fn(a);
+      const fb = fn(b);
+      if (fa >= 0) out.push(a);
+      if ((fa >= 0) !== (fb >= 0)) {
+        const t = fa / (fa - fb);
+        out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      }
+    }
+    return out;
+  };
+
+  const polyArea = (poly: [number, number][]) => {
+    let sum = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      sum += a[0] * b[1] - b[0] * a[1];
+    }
+    return Math.abs(sum) / 2;
+  };
+
+  const pushPoly = (poly: [number, number][], idx: number) => {
+    if (poly.length < 3 || polyArea(poly) < 0.5) return;
+    let sx = 0;
+    let sy = 0;
+    for (const [px, py] of poly) {
+      sx += px;
+      sy += py;
+    }
+    const fill = facetColor(sx / poly.length, sy / poly.length, idx);
+    const ptStr = poly.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(' ');
+    pts.push(`<polygon points="${ptStr}" fill="${fill}" stroke="${fill}" stroke-width="0.6"/>`);
+  };
+
   const pts: string[] = [];
+  const slope = (skew * dx) / ht;
   let idx = 0;
   for (let r = 0; r < hRows; r++) {
     const y0 = r * dy;
     const y1 = (r + 1) * dy;
-    const even = r % 2 === 0;
-    for (let c = -1; c <= dCols; c++) {
-      const x = c * dx;
-      const tris: [[number, number], [number, number], [number, number]][] = even
-        ? [
-            [[x, y0], [x + dx, y0], [x + dx / 2, y1]],
-            [[x + dx / 2, y1], [x + dx, y0], [x + dx * 1.5, y1]],
-          ]
-        : [
-            [[x, y1], [x + dx / 2, y0], [x + dx, y1]],
-            [[x + dx / 2, y0], [x + dx * 1.5, y0], [x + dx, y1]],
-          ];
-      for (const [pt1, pt2, pt3] of tris) {
-        const cx = (pt1[0] + pt2[0] + pt3[0]) / 3;
-        const cy = (pt1[1] + pt2[1] + pt3[1]) / 3;
-        const fill = facetColor(cx, cy, idx++);
-        pts.push(
-          `<polygon points="${pt1[0].toFixed(1)},${pt1[1].toFixed(1)} ${pt2[0].toFixed(1)},${pt2[1].toFixed(1)} ${pt3[0].toFixed(1)},${pt3[1].toFixed(1)}" fill="${fill}" stroke="${fill}" stroke-width="0.6"/>`,
+    if (slope === 0) {
+      // 斜線傾斜為 0：兩組斜線退化為垂直線，切出純矩形格網
+      for (let c = 0; c < dCols; c++) {
+        const x0 = c * dx;
+        const x1 = (c + 1) * dx;
+        pushPoly([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], idx++);
+      }
+      continue;
+    }
+    const strip: [number, number][] = [[0, y0], [w, y0], [w, y1], [0, y1]];
+    const kMin = Math.floor((-slope * y1) / dx);
+    const kMax = Math.ceil((w - slope * y0) / dx) - 1;
+    const jMin = Math.floor((slope * y0) / dx);
+    const jMax = Math.ceil((w + slope * y1) / dx) - 1;
+    for (let k = kMin; k <= kMax; k++) {
+      const kClip = clipHalfPlane(
+        clipHalfPlane(strip, (p) => p[0] - slope * p[1] - k * dx),
+        (p) => (k + 1) * dx - (p[0] - slope * p[1]),
+      );
+      if (kClip.length < 3) continue;
+      const jLow = Math.max(jMin, k + Math.ceil((2 * slope * y0) / dx) - 1);
+      const jHigh = Math.min(jMax, k + Math.floor((2 * slope * y1) / dx) + 1);
+      for (let j = jLow; j <= jHigh; j++) {
+        const cell = clipHalfPlane(
+          clipHalfPlane(kClip, (p) => p[0] + slope * p[1] - j * dx),
+          (p) => (j + 1) * dx - (p[0] + slope * p[1]),
         );
+        pushPoly(cell, idx++);
       }
     }
   }

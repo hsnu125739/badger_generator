@@ -726,6 +726,8 @@ function parseBgPattern(raw: unknown): BgPatternConfig | undefined {
   const p = raw as Record<string, unknown>;
   if (typeof p.id !== 'string' || !VALID_BG_TEXTURE_IDS.has(p.id)) return undefined;
   if (typeof p.color1 !== 'string' || !p.color1) return undefined;
+  const polyDiag = clampNum(p.polyDiag, 3, 24);
+  const maxSkew = polyDiag !== undefined ? Math.round(polyDiag) : 24;
   return {
     id: p.id as BgTextureId,
     color1: p.color1,
@@ -757,8 +759,9 @@ function parseBgPattern(raw: unknown): BgPatternConfig | undefined {
     ...(clampNum(p.polyHoriz, 2, 16) !== undefined
       ? { polyHoriz: Math.round(clampNum(p.polyHoriz, 2, 16)!) }
       : {}),
-    ...(clampNum(p.polyDiag, 3, 24) !== undefined
-      ? { polyDiag: Math.round(clampNum(p.polyDiag, 3, 24)!) }
+    ...(polyDiag !== undefined ? { polyDiag: Math.round(polyDiag) } : {}),
+    ...(clampNum(p.polySkew, 0, maxSkew) !== undefined
+      ? { polySkew: clampNum(p.polySkew, 0, maxSkew) }
       : {}),
     ...(clampNum(p.polyRandom, 0, 100) !== undefined
       ? { polyRandom: clampNum(p.polyRandom, 0, 100) }

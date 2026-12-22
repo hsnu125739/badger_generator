@@ -497,27 +497,38 @@ describe('presets and starter templates', () => {
     assert.ok(diamond.includes('viewBox="0 0 360 216"'));
     assert.ok(diamond.includes('patternTransform="rotate(60)"'));
 
-    // low-poly：無垂直邊、決定性輸出與預設參數
+    // low-poly：預設斜線傾斜=3 時無內部垂直邊、傾斜=0 為純矩形、其餘數值產生多邊形
     const lpDefault = createDefaultBgPattern('low-poly', '#0ea5e9');
     assert.equal(lpDefault.polyHoriz, 6);
     assert.equal(lpDefault.polyDiag, 9);
+    assert.equal(lpDefault.polySkew, 3);
     assert.equal(lpDefault.polyRandom, 45);
     assert.equal(lpDefault.centerVeil, 45);
     const lpSvg = decodeSvg(buildBackgroundSvg(lpDefault));
     assert.equal(lpSvg, decodeSvg(buildBackgroundSvg(lpDefault)));
-    const polys = [...lpSvg.matchAll(/points="([^"]+)"/g)].map((m) =>
-      m[1].split(' ').map((pair) => pair.split(',').map(Number)),
-    );
+    const parsePolys = (svg: string) =>
+      [...svg.matchAll(/points="([^"]+)"/g)].map((m) =>
+        m[1].split(' ').map((pair) => pair.split(',').map(Number)),
+      );
+    const polys = parsePolys(lpSvg);
     assert.ok(polys.length > 0);
-    for (const [a, b, c] of polys) {
-      for (const [p1, p2] of [[a, b], [b, c], [c, a]]) {
-        assert.notEqual(
-          p1[0] === p2[0] && p1[1] !== p2[1],
-          true,
-          `unexpected vertical edge: ${JSON.stringify([p1, p2])}`,
-        );
+    for (const poly of polys) {
+      for (let i = 0; i < poly.length; i++) {
+        const p1 = poly[i];
+        const p2 = poly[(i + 1) % poly.length];
+        const interiorVertical =
+          p1[0] === p2[0] && p1[1] !== p2[1] && p1[0] > 0.1 && p1[0] < 359.9;
+        assert.equal(interiorVertical, false, `unexpected interior vertical edge: ${JSON.stringify([p1, p2])}`);
       }
     }
+    // skew=0 → 全部為 4 頂點矩形（橫線 × 垂直線）
+    const rectPolys = parsePolys(decodeSvg(buildBackgroundSvg({ ...lpDefault, polySkew: 0 })));
+    assert.equal(rectPolys.length, 6 * 9);
+    assert.ok(rectPolys.every((p) => p.length === 4));
+    // skew=2（橫線與斜線交點錯開）→ 產生非三角形（4 邊以上）多邊形
+    const mixedPolys = parsePolys(decodeSvg(buildBackgroundSvg({ ...lpDefault, polySkew: 2 })));
+    assert.ok(mixedPolys.some((p) => p.length >= 4));
+    assert.ok(mixedPolys.some((p) => p.length === 3));
     const lpDiffRand = decodeSvg(buildBackgroundSvg({ ...lpDefault, polyRandom: 0 }));
     assert.notEqual(lpSvg, lpDiffRand);
 
@@ -565,7 +576,8 @@ describe('presets and starter templates', () => {
           washOpacity: 55,
           angle: 200, // 夾至 180
           polyHoriz: 99, // 夾至 16
-          polyDiag: 1, // 夾至 3
+          polyDiag: 5, // 5
+          polySkew: 12, // 夾至 polyDiag (5)
           polyRandom: -5, // 夾至 0
         },
         elements: [
@@ -602,7 +614,8 @@ describe('presets and starter templates', () => {
       washOpacity: 55,
       angle: 180,
       polyHoriz: 16,
-      polyDiag: 3,
+      polyDiag: 5,
+      polySkew: 5,
       polyRandom: 0,
     });
     assert.equal(parsed.badgeConfig.elements[0].decoId, 'top-banner');
