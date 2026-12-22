@@ -33,7 +33,10 @@ import {
 import {
   applyTemplateWithColumns,
   buildDefaultCatalog,
+  formatBadgeSizeKey,
   instantiateShapeDeco,
+  isDecoMatchingSize,
+  moveDecoWithinSize,
   packCanvasShapesAsDeco,
   parseCatalogJson,
   renameDataField,
@@ -1281,5 +1284,44 @@ describe('rotated resize helpers', () => {
     assert.equal(getRotatedResizeCursor('right', 135), 'nesw-resize');
     assert.equal(getRotatedResizeCursor('right', -45), 'nesw-resize');
     assert.equal(getRotatedResizeCursor('topLeft', 90), 'nesw-resize');
+  });
+});
+
+describe('形狀裝飾尺寸分類與同類排序', () => {
+  it('formatBadgeSizeKey 格式化整數與小數尺寸並去除多餘 .0', () => {
+    assert.equal(formatBadgeSizeKey(90, 54), '90×54');
+    assert.equal(formatBadgeSizeKey(85.6, 54.0), '85.6×54');
+    assert.equal(formatBadgeSizeKey(70.04, 100.01), '70×100');
+  });
+
+  it('isDecoMatchingSize 精確比對尺寸並容忍 0.05mm 誤差', () => {
+    const deco = { baseWidth: 85.6, baseHeight: 54 };
+    assert.equal(isDecoMatchingSize(deco, 85.6, 54), true);
+    assert.equal(isDecoMatchingSize(deco, 85.63, 54.02), true);
+    assert.equal(isDecoMatchingSize(deco, 90, 54), false);
+    assert.equal(isDecoMatchingSize(deco, 54, 85.6), false);
+  });
+
+  it('moveDecoWithinSize 僅交換同尺寸相鄰裝飾且不影響其他尺寸項目', () => {
+    const items = [
+      { id: 'a1', label: 'A1', baseWidth: 90, baseHeight: 54, elements: [] },
+      { id: 'b1', label: 'B1', baseWidth: 70, baseHeight: 100, elements: [] },
+      { id: 'a2', label: 'A2', baseWidth: 90, baseHeight: 54, elements: [] },
+      { id: 'a3', label: 'A3', baseWidth: 90, baseHeight: 54, elements: [] },
+    ];
+    const moved = moveDecoWithinSize(items, 'a1', 1);
+    assert.deepEqual(
+      moved.map((d) => d.id),
+      ['a2', 'b1', 'a1', 'a3'],
+    );
+    const movedUp = moveDecoWithinSize(moved, 'a1', -1);
+    assert.deepEqual(
+      movedUp.map((d) => d.id),
+      ['a1', 'b1', 'a2', 'a3'],
+    );
+    // 邊界或不存在時回傳原陣列
+    assert.equal(moveDecoWithinSize(items, 'a1', -1), items);
+    assert.equal(moveDecoWithinSize(items, 'b1', 1), items);
+    assert.equal(moveDecoWithinSize(items, 'missing', 1), items);
   });
 });

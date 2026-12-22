@@ -287,6 +287,43 @@ export function packCanvasShapesAsDeco(
   };
 }
 
+/** 將名牌寬高格式化為精確尺寸分類鍵（如 90×54、85.6×54） */
+export function formatBadgeSizeKey(width: number, height: number): string {
+  const fmt = (v: number) => String(Math.round(v * 10) / 10);
+  return `${fmt(width)}×${fmt(height)}`;
+}
+
+/** 判斷形狀裝飾是否與指定名牌尺寸精確相符（容忍 0.05mm 浮點誤差） */
+export function isDecoMatchingSize(
+  deco: Pick<CatalogShapeDeco, 'baseWidth' | 'baseHeight'>,
+  width: number,
+  height: number,
+): boolean {
+  return Math.abs(deco.baseWidth - width) < 0.05 && Math.abs(deco.baseHeight - height) < 0.05;
+}
+
+/** 在同尺寸分類內與相鄰項目交換順序（不影響其他尺寸項目） */
+export function moveDecoWithinSize(
+  items: CatalogShapeDeco[],
+  id: string,
+  dir: -1 | 1,
+): CatalogShapeDeco[] {
+  const idx = items.findIndex((item) => item.id === id);
+  if (idx === -1) return items;
+  const target = items[idx];
+  let swapIdx = -1;
+  for (let i = idx + dir; i >= 0 && i < items.length; i += dir) {
+    if (isDecoMatchingSize(items[i], target.baseWidth, target.baseHeight)) {
+      swapIdx = i;
+      break;
+    }
+  }
+  if (swapIdx === -1) return items;
+  const copy = [...items];
+  [copy[idx], copy[swapIdx]] = [copy[swapIdx], copy[idx]];
+  return copy;
+}
+
 /** 依目標名牌尺寸等比例建立形狀裝飾元素（維持 zIndex 由底到頂順序，附帶 decoId 供面板多選切換） */
 export function instantiateShapeDeco(
   deco: CatalogShapeDeco,

@@ -26,6 +26,7 @@ import {
   fetchAdminCatalogWithSha,
   fetchRemoteCatalog,
   loadCatalogDraft,
+  moveDecoWithinSize,
   packCanvasShapesAsDeco,
   renameDataField,
   saveCatalogDraft,
@@ -768,7 +769,7 @@ export default function App() {
               if (catalogLoading) return;
               commitCatalog((prev) => ({
                 ...prev,
-                shapeDecos: moveItem(prev.shapeDecos, id, dir),
+                shapeDecos: moveDecoWithinSize(prev.shapeDecos, id, dir),
               }));
             }}
           />
