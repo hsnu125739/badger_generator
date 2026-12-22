@@ -39,16 +39,17 @@ interface Props {
   step: 1 | 2 | 3;
   badgeConfig: BadgeConfig;
   catalog: CatalogData;
+  catalogRev: number;
   catalogLoading?: boolean;
   dirty: boolean;
   editingTarget: AdminEditTarget;
   onChangeEditingTarget: (next: AdminEditTarget) => void;
   onRenamePreviewField: (oldKey: string, newKey: string) => void;
-  onSaveEditingTarget: () => void;
+  onSaveEditingTarget: () => boolean;
   onStartSaveCurrentAsTemplate: () => void;
   onRestoreRemote: () => Promise<void>;
   onRestoreBuiltin: () => void;
-  onPublished: () => void;
+  onPublished: (publishedRev: number) => boolean;
   onExitAdmin: () => void;
 }
 
@@ -123,6 +124,7 @@ export default function AdminBar({
   step,
   badgeConfig,
   catalog,
+  catalogRev,
   catalogLoading = false,
   dirty,
   editingTarget,
@@ -139,6 +141,7 @@ export default function AdminBar({
   const [endpointOpen, setEndpointOpen] = useState(false);
   const [endpointInput, setEndpointInput] = useState(getCatalogPublishEndpoint);
   const [publishing, setPublishing] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [notice, setNotice] = useState<{
     type: 'ok' | 'err';
     text: string;
@@ -166,14 +169,17 @@ export default function AdminBar({
       });
       return;
     }
+    const revAtStart = catalogRev;
     setPublishing(true);
     setNotice(null);
     try {
       const res = await publishCatalogToGas(endpoint, catalog);
-      onPublished();
+      const cleared = onPublished(revAtStart);
       setNotice({
         type: 'ok',
-        text: '已發布至 GitHub（Pages 約 30–60 秒自動生效）',
+        text: cleared
+          ? '已發布至 GitHub（Pages 約 30–60 秒自動生效）'
+          : '先前版本已發布至 GitHub，但發布期間有新修改尚未發布，請再按一次「儲存發布」。',
         link: res.commitUrl,
       });
     } catch (err) {
@@ -243,12 +249,14 @@ export default function AdminBar({
               </button>
               <button
                 type="button"
+                disabled={catalogLoading}
                 onClick={() => {
-                  setPreviewOpen(false);
-                  onSaveEditingTarget();
-                  setNotice({ type: 'ok', text: `已儲存模板「${editingTarget.label.trim() || '未命名模板'}」至草稿` });
+                  if (onSaveEditingTarget()) {
+                    setPreviewOpen(false);
+                    setNotice({ type: 'ok', text: `已儲存模板「${editingTarget.label.trim() || '未命名模板'}」至草稿` });
+                  }
                 }}
-                className="inline-flex items-center gap-1 px-2.5 h-6 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 h-6 rounded bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold cursor-pointer"
               >
                 <Save size={11} />
                 <span>儲存模板</span>
@@ -282,13 +290,14 @@ export default function AdminBar({
               />
               <button
                 type="button"
-                disabled={shapeCount === 0}
+                disabled={shapeCount === 0 || catalogLoading}
                 onClick={() => {
-                  onSaveEditingTarget();
-                  setNotice({ type: 'ok', text: `已更新形狀裝飾「${editingTarget.label.trim() || '自訂裝飾'}」` });
+                  if (onSaveEditingTarget()) {
+                    setNotice({ type: 'ok', text: `已更新形狀裝飾「${editingTarget.label.trim() || '自訂裝飾'}」` });
+                  }
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 h-6 rounded font-semibold ${
-                  shapeCount === 0
+                  shapeCount === 0 || catalogLoading
                     ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
                     : 'bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer'
                 }`}
@@ -310,8 +319,9 @@ export default function AdminBar({
           {editingTarget === null && step === 2 && (
             <button
               type="button"
+              disabled={catalogLoading}
               onClick={onStartSaveCurrentAsTemplate}
-              className="inline-flex items-center gap-1 px-2.5 h-7 rounded-md bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 font-medium cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 h-7 rounded-md bg-white border border-amber-300 hover:bg-amber-100 disabled:opacity-60 disabled:cursor-not-allowed text-amber-900 font-medium cursor-pointer"
             >
               <Plus size={12} />
               <span>另存為新模板</span>
@@ -323,9 +333,9 @@ export default function AdminBar({
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           <button
             type="button"
-            disabled={publishing || catalogLoading}
+            disabled={publishing || restoring || catalogLoading}
             onClick={() => void handlePublish()}
-            className="inline-flex items-center gap-1 px-2.5 h-7 rounded-md bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-semibold cursor-pointer shadow-xs"
+            className="inline-flex items-center gap-1 px-2.5 h-7 rounded-md bg-amber-600 hover:bg-amber-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold cursor-pointer shadow-xs"
           >
             <CloudUpload size={13} />
             <span>{publishing ? '發布中…' : '儲存發布'}</span>
@@ -350,9 +360,10 @@ export default function AdminBar({
 
           <button
             type="button"
+            disabled={catalogLoading}
             onClick={handleDownloadJson}
             title="下載 catalog.json 備份"
-            className="inline-flex items-center gap-1 px-2 h-7 rounded-md bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 h-7 rounded-md bg-white border border-amber-300 hover:bg-amber-100 disabled:opacity-60 disabled:cursor-not-allowed text-amber-900 cursor-pointer"
           >
             <Download size={12} />
             <span className="hidden sm:inline">匯出</span>
@@ -360,26 +371,41 @@ export default function AdminBar({
 
           <button
             type="button"
+            disabled={restoring || publishing || catalogLoading}
             onClick={async () => {
+              if (restoring || catalogLoading) return;
               if (!window.confirm('確定要放棄本機未發布的草稿，並重新載入線上正式版目錄嗎？')) return;
-              await onRestoreRemote();
-              setNotice({ type: 'ok', text: '已還原為線上正式版目錄' });
+              setRestoring(true);
+              setNotice(null);
+              try {
+                await onRestoreRemote();
+                setNotice({ type: 'ok', text: '已還原為線上正式版目錄' });
+              } catch (err) {
+                setNotice({
+                  type: 'err',
+                  text: err instanceof Error ? err.message : '還原線上正式版目錄失敗，已保留目前草稿',
+                });
+              } finally {
+                setRestoring(false);
+              }
             }}
             title="放棄草稿並載入線上正式版"
-            className="inline-flex items-center gap-1 px-2 h-7 rounded-md bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 h-7 rounded-md bg-white border border-amber-300 hover:bg-amber-100 disabled:opacity-60 disabled:cursor-not-allowed text-amber-900 cursor-pointer"
           >
             <RotateCcw size={12} />
-            <span className="hidden md:inline">還原線上版</span>
+            <span className="hidden md:inline">{restoring ? '還原中…' : '還原線上版'}</span>
           </button>
 
           <button
             type="button"
+            disabled={restoring || publishing || catalogLoading}
             onClick={() => {
+              if (catalogLoading) return;
               if (!window.confirm('確定要重設為內建的 6 款模板與 6 款形狀裝飾嗎？（需再按「儲存發布」才會同步至線上）')) return;
               onRestoreBuiltin();
               setNotice({ type: 'ok', text: '已重設為內建預設目錄（尚未發布）' });
             }}
-            className="inline-flex items-center px-2 h-7 rounded-md bg-white border border-amber-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 text-amber-900 cursor-pointer"
+            className="inline-flex items-center px-2 h-7 rounded-md bg-white border border-amber-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 disabled:opacity-60 disabled:cursor-not-allowed text-amber-900 cursor-pointer"
           >
             重設預設
           </button>

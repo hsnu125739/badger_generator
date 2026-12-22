@@ -70,12 +70,30 @@ export const EXTENDED_FONT_OPTIONS: FontOption[] = [
   },
 ];
 
+interface LocalFontEntry {
+  fontFace: FontFace;
+  blobUrl: string;
+  styleEl: HTMLStyleElement;
+}
+
 const loadingPromises = new Map<string, Promise<void>>();
+const localFonts = new Map<string, LocalFontEntry>();
+
+/** 解析 CSS font-family 清單為小寫精確名稱集合，避免子字串誤判觸發 Google Fonts 下載 */
+function parseFontFamilies(fontFamily: string): Set<string> {
+  const tokens = fontFamily.match(/(?:'[^']*'|"[^"]*"|[^,])+/g) ?? [];
+  return new Set(
+    tokens
+      .map((part) => part.trim().replace(/^(['"])(.*)\1$/, '$2').trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
 
 /** 動態按需注入對應的 Google Fonts <link>，避免首屏多餘請求與並發下載競態 */
 export function ensureFontLoaded(fontFamily: string): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
-  const matched = GOOGLE_FONT_LINKS.filter((entry) => fontFamily.includes(entry.match));
+  const families = parseFontFamilies(fontFamily);
+  const matched = GOOGLE_FONT_LINKS.filter((entry) => families.has(entry.match.toLowerCase()));
   const pending: Promise<void>[] = [];
 
   for (const entry of matched) {
@@ -84,32 +102,47 @@ export function ensureFontLoaded(fontFamily: string): Promise<void> {
       pending.push(existing);
       continue;
     }
-    if (document.querySelector(`link[data-badge-font="${entry.match}"]`)) {
+    let link = document.querySelector<HTMLLinkElement>(`link[data-badge-font="${entry.match}"]`);
+    if (link && (link.dataset.loaded === '1' || link.sheet)) {
+      link.dataset.loaded = '1';
       const resolved = Promise.resolve();
       loadingPromises.set(entry.href, resolved);
       continue;
     }
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = entry.href;
-    link.setAttribute('data-badge-font', entry.match);
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = entry.href;
+      link.setAttribute('data-badge-font', entry.match);
+      const created = link;
+      created.addEventListener('load', () => {
+        created.dataset.loaded = '1';
+      }, { once: true });
+      created.addEventListener('error', () => {
+        loadingPromises.delete(entry.href);
+        created.remove();
+      }, { once: true });
+      document.head.appendChild(created);
+    }
+    const targetLink = link;
     const loadPromise = new Promise<void>((resolve) => {
       // 加上 3s 超時防護，避免離線或字型 CDN 過慢時卡死 PDF 生成
-      const timer = window.setTimeout(resolve, 3000);
-      const done = (failed: boolean) => {
+      const finish = (onTimeout?: () => void) => {
         window.clearTimeout(timer);
-        if (failed) {
-          loadingPromises.delete(entry.href);
-          link.remove();
-        }
+        targetLink.removeEventListener('load', onLoad);
+        targetLink.removeEventListener('error', onError);
+        onTimeout?.();
         resolve();
       };
-      link.addEventListener('load', () => done(false), { once: true });
-      link.addEventListener('error', () => done(true), { once: true });
+      const onLoad = () => finish();
+      const onError = () => finish();
+      // 超時時移除快取，讓後續列印或重試能真正等待字型載入完成
+      const timer = window.setTimeout(() => finish(() => loadingPromises.delete(entry.href)), 3000);
+      targetLink.addEventListener('load', onLoad, { once: true });
+      targetLink.addEventListener('error', onError, { once: true });
     });
     loadingPromises.set(entry.href, loadPromise);
     pending.push(loadPromise);
-    document.head.appendChild(link);
   }
 
   return Promise.all(pending).then(async () => {
@@ -131,14 +164,40 @@ export async function ensureFontsLoaded(fontFamilies: string[]): Promise<void> {
   await Promise.all(unique.map((f) => ensureFontLoaded(f)));
 }
 
-/** 透過瀏覽器 FontFace API 載入使用者本機字型檔（僅本次工作階段使用，不上傳） */
+/** 透過瀏覽器 FontFace API 與 @font-face style 載入使用者本機字型檔（僅本次工作階段使用，不上傳） */
 export async function loadLocalFontFile(file: File): Promise<{ label: string; value: string }> {
   const baseName = file.name.replace(/\.(ttf|otf|woff2?|ttc)$/i, '').trim() || '自訂字型';
-  const safeFamily = baseName.replace(/['"\\]/g, '').trim() || 'CustomBadgeFont';
+  const safeFamily = baseName.replace(/['"\\\r\n]/g, '').trim() || 'CustomBadgeFont';
+  // 以 CSS 引號包裹 family，確保含括號或數字開頭的常見檔名符合 FontFace 語法
+  const cssFamily = JSON.stringify(safeFamily);
   const buffer = await file.arrayBuffer();
-  const fontFace = new FontFace(safeFamily, buffer);
-  await fontFace.load();
+  const blobUrl = URL.createObjectURL(new Blob([buffer]));
+  const fontFace = new FontFace(cssFamily, `url("${blobUrl}")`);
+  try {
+    await fontFace.load();
+  } catch (err) {
+    URL.revokeObjectURL(blobUrl);
+    throw err;
+  }
+
+  // 同名重傳時釋放舊的 FontFace、style 元素與 Blob URL，避免數十 MB 字型記憶體洩漏
+  const prev = localFonts.get(safeFamily);
+  if (prev) {
+    document.fonts.delete(prev.fontFace);
+    prev.styleEl.remove();
+    URL.revokeObjectURL(prev.blobUrl);
+  }
+
   document.fonts.add(fontFace);
+
+  // 同步注入 @font-face style（使用 Blob URL），讓 html2canvas 複製 DOM 到 iframe 時也能載入並度量本機字型
+  const styleEl = document.createElement('style');
+  styleEl.setAttribute('data-custom-font', safeFamily);
+  styleEl.textContent = `@font-face { font-family: ${cssFamily}; src: url("${blobUrl}"); font-display: swap; }`;
+  document.head.appendChild(styleEl);
+
+  localFonts.set(safeFamily, { fontFace, blobUrl, styleEl });
+
   return {
     label: `${safeFamily}（本機上傳）`,
     value: `'${safeFamily}', sans-serif`,

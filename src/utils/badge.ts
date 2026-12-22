@@ -8,7 +8,7 @@ import type {
   ShapeKind,
   StrokeStyle,
 } from '../types.ts';
-import { parseBgPattern } from './bgPatterns.ts';
+import { buildBackgroundSvg, parseBgPattern } from './bgPatterns.ts';
 
 export const SHAPE_LABELS: Record<ShapeKind, string> = {
   line: '直線',
@@ -263,10 +263,10 @@ export function calculatePrintLayout(
   const gridHeight = rows > 0 ? rows * safeH + (rows - 1) * printConfig.spacingY : 0;
 
   const offsetX = printConfig.centerX
-    ? (pageWidth - gridWidth) / 2
+    ? printConfig.marginLeft + Math.max(0, availableWidth - gridWidth) / 2
     : printConfig.marginLeft;
   const offsetY = printConfig.centerY
-    ? (pageHeight - gridHeight) / 2
+    ? printConfig.marginTop + Math.max(0, availableHeight - gridHeight) / 2
     : printConfig.marginTop;
 
   return {
@@ -325,13 +325,20 @@ export function getBackgroundStyles(badgeConfig: BadgeConfig): {
   };
 }
 
-/** 解碼 CSV 位元組（優先 UTF-8，失敗自動回退 Big5，並移除 UTF-8 BOM） */
+/** 解碼 CSV 位元組（支援 UTF-16LE/BE BOM、優先 UTF-8，失敗自動回退 Big5，並移除 BOM） */
 export function decodeCsvBuffer(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
   let text: string;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-  } catch {
-    text = new TextDecoder('big5').decode(buffer);
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    text = new TextDecoder('utf-16le').decode(bytes);
+  } else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    text = new TextDecoder('utf-16be').decode(bytes);
+  } else {
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      text = new TextDecoder('big5').decode(bytes);
+    }
   }
   return text.replace(/^\uFEFF/, '');
 }
@@ -356,6 +363,7 @@ export function getCropMarkSegments(
   markLen = 3,
   gap = 1,
 ): CropMarkSegment[] {
+  if (count <= 0 || cols <= 0) return [];
   const occupied = new Set<string>();
   for (let i = 0; i < count; i++) {
     occupied.add(`${i % cols},${Math.floor(i / cols)}`);
@@ -364,8 +372,28 @@ export function getCropMarkSegments(
   const segments: CropMarkSegment[] = [];
   const stepX = badgeWidth + spacingX;
   const stepY = badgeHeight + spacingY;
-  const roomX = spacingX >= 2 * (gap + markLen);
-  const roomY = spacingY >= 2 * (gap + markLen);
+
+  // 間距 1..2*(gap+markLen) 內縮為可放入半間距的短標記；小於 1mm 不繪製內部標記
+  const innerFit = (spacing: number): { gap: number; len: number } | null => {
+    if (spacing >= 2 * (gap + markLen)) return { gap, len: markLen };
+    if (spacing < 1) return null;
+    const g = Math.min(gap, spacing / 4);
+    const len = Math.min(markLen, spacing / 2 - g);
+    return len > 0.05 ? { gap: g, len } : null;
+  };
+  const outerFit = { gap, len: markLen };
+  const innerX = innerFit(spacingX);
+  const innerY = innerFit(spacingY);
+
+  // 窄邊界時將負座標裁切於頁面原點 (0, 0)，確保預覽與 PDF 輸出一致
+  const pushSeg = (x1: number, y1: number, x2: number, y2: number) => {
+    const cx1 = Math.max(0, x1);
+    const cy1 = Math.max(0, y1);
+    const cx2 = Math.max(0, x2);
+    const cy2 = Math.max(0, y2);
+    if (Math.abs(cx2 - cx1) < 0.05 && Math.abs(cy2 - cy1) < 0.05) return;
+    segments.push({ x1: cx1, y1: cy1, x2: cx2, y2: cy2 });
+  };
 
   for (let i = 0; i < count; i++) {
     const col = i % cols;
@@ -373,23 +401,33 @@ export function getCropMarkSegments(
     const x = offsetX + col * stepX;
     const y = offsetY + row * stepY;
 
-    const canLeft = roomX || !occupied.has(`${col - 1},${row}`);
-    const canRight = roomX || !occupied.has(`${col + 1},${row}`);
-    const canTop = roomY || !occupied.has(`${col},${row - 1}`);
-    const canBottom = roomY || !occupied.has(`${col},${row + 1}`);
+    const corners: readonly [dx: -1 | 1, dy: -1 | 1, cx: number, cy: number][] = [
+      [-1, -1, x, y],
+      [1, -1, x + badgeWidth, y],
+      [-1, 1, x, y + badgeHeight],
+      [1, 1, x + badgeWidth, y + badgeHeight],
+    ];
 
-    // 左上
-    if (canLeft) segments.push({ x1: x - gap - markLen, y1: y, x2: x - gap, y2: y });
-    if (canTop) segments.push({ x1: x, y1: y - gap - markLen, x2: x, y2: y - gap });
-    // 右上
-    if (canRight) segments.push({ x1: x + badgeWidth + gap, y1: y, x2: x + badgeWidth + gap + markLen, y2: y });
-    if (canTop) segments.push({ x1: x + badgeWidth, y1: y - gap - markLen, x2: x + badgeWidth, y2: y - gap });
-    // 左下
-    if (canLeft) segments.push({ x1: x - gap - markLen, y1: y + badgeHeight, x2: x - gap, y2: y + badgeHeight });
-    if (canBottom) segments.push({ x1: x, y1: y + badgeHeight + gap, x2: x, y2: y + badgeHeight + gap + markLen });
-    // 右下
-    if (canRight) segments.push({ x1: x + badgeWidth + gap, y1: y + badgeHeight, x2: x + badgeWidth + gap + markLen, y2: y + badgeHeight });
-    if (canBottom) segments.push({ x1: x + badgeWidth, y1: y + badgeHeight + gap, x2: x + badgeWidth, y2: y + badgeHeight + gap + markLen });
+    for (const [dx, dy, cx, cy] of corners) {
+      const hasSideX = occupied.has(`${col + dx},${row}`);
+      const hasSideY = occupied.has(`${col},${row + dy}`);
+      const hasDiag = occupied.has(`${col + dx},${row + dy}`);
+
+      // 同側鄰居或對角鄰居存在時（如末頁單軸緊貼），改用內縮規則或省略以避免壓覆相鄰名牌
+      const fitX = hasSideX || (spacingY < 1 && hasDiag) ? innerX : outerFit;
+      const fitY = hasSideY || (spacingX < 1 && hasDiag) ? innerY : outerFit;
+
+      if (fitX) {
+        const startX = cx + dx * fitX.gap;
+        const endX = cx + dx * (fitX.gap + fitX.len);
+        pushSeg(startX, cy, endX, cy);
+      }
+      if (fitY) {
+        const startY = cy + dy * fitY.gap;
+        const endY = cy + dy * (fitY.gap + fitY.len);
+        pushSeg(cx, startY, cx, endY);
+      }
+    }
   }
 
   return segments;
@@ -401,7 +439,9 @@ export function formatCellValue(value: unknown): string {
   return String(value);
 }
 
-/** 解析二維陣列工作表資料（略過前導空列與全空列、支援指定標題列、處理稀疏列與重複欄名） */
+const UNSAFE_COLUMN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** 解析二維陣列工作表資料（略過前導空列與全空列、支援指定標題列、處理稀疏列與重複／原型欄名） */
 export function parseSheetRows(
   rawRows: unknown[][],
   hasHeader: boolean,
@@ -431,15 +471,27 @@ export function parseSheetRows(
     const headerRow = contentRows[safeIdx];
     const baseHeaders = Array.from({ length: maxCols }, (_, index) => {
       const trimmed = (headerRow[index] ?? '').trim();
-      return trimmed !== '' ? trimmed : `欄位${index + 1}`;
+      if (trimmed === '') return `欄位${index + 1}`;
+      return UNSAFE_COLUMN_NAMES.has(trimmed) ? `欄位-${trimmed}` : trimmed;
     });
-    const counts: Record<string, number> = {};
+    const counts = new Map<string, number>();
     for (const h of baseHeaders) {
-      counts[h] = (counts[h] ?? 0) + 1;
+      counts.set(h, (counts.get(h) ?? 0) + 1);
     }
-    columns = baseHeaders.map((h, index) =>
-      counts[h] > 1 ? `${h}（第${index + 1}欄）` : h,
-    );
+    const usedNames = new Set<string>();
+    columns = baseHeaders.map((h, index) => {
+      if ((counts.get(h) ?? 0) === 1 && !usedNames.has(h)) {
+        usedNames.add(h);
+        return h;
+      }
+      let candidate = `${h}（第${index + 1}欄）`;
+      let suffix = 2;
+      while (usedNames.has(candidate)) {
+        candidate = `${h}（第${index + 1}欄_${suffix++}）`;
+      }
+      usedNames.add(candidate);
+      return candidate;
+    });
     dataRows = contentRows.filter((row, idx) => idx !== safeIdx && !isRowEmpty(row));
   } else {
     columns = Array.from({ length: maxCols }, (_, index) => `欄位${index + 1}`);
@@ -590,11 +642,16 @@ export function normalizeHex(input: string): string | null {
 }
 
 export function parseColor(color: string): HslaColor {
-  if (!color || color.toLowerCase() === 'transparent') {
+  if (!color) {
     return { h: 0, s: 0, l: 0, a: 0 };
   }
-  if (color.startsWith('#')) {
-    const normalized = normalizeHex(color);
+  const trimmed = color.trim();
+  const lower = trimmed.toLowerCase();
+  if (!lower || lower === 'transparent') {
+    return { h: 0, s: 0, l: 0, a: 0 };
+  }
+  if (trimmed.startsWith('#')) {
+    const normalized = normalizeHex(trimmed);
     if (normalized) {
       const hex = normalized.slice(1);
       const r = parseInt(hex.substring(0, 2), 16) / 255;
@@ -604,32 +661,45 @@ export function parseColor(color: string): HslaColor {
       return rgbToHsla(r, g, b, a);
     }
   }
-  if (color.startsWith('rgb')) {
-    const match = color.match(
-      /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/,
+  if (lower.startsWith('rgb')) {
+    const match = lower.match(
+      /^rgba?\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*(-?\d+(?:\.\d+)?))?\s*\)$/,
     );
     if (match) {
       const r = Math.max(0, Math.min(255, parseFloat(match[1]))) / 255;
       const g = Math.max(0, Math.min(255, parseFloat(match[2]))) / 255;
       const b = Math.max(0, Math.min(255, parseFloat(match[3]))) / 255;
-      const a = match[4] !== undefined ? parseFloat(match[4]) : 1;
+      const rawA = match[4] !== undefined ? parseFloat(match[4]) : 1;
+      const a = Number.isFinite(rawA) ? Math.max(0, Math.min(1, rawA)) : 1;
       return rgbToHsla(r, g, b, a);
     }
   }
-  if (color.startsWith('hsl')) {
-    const match = color.match(
-      /hsla?\(\s*([\d.]+)\s*,\s*([\d.]+)%\s*,\s*([\d.]+)%(?:\s*,\s*([\d.]+))?\s*\)/,
+  if (lower.startsWith('hsl')) {
+    const match = lower.match(
+      /^hsla?\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)%\s*,\s*(-?\d+(?:\.\d+)?)%(?:\s*,\s*(-?\d+(?:\.\d+)?))?\s*\)$/,
     );
     if (match) {
-      return {
-        h: Math.round(parseFloat(match[1])),
-        s: Math.round(parseFloat(match[2])),
-        l: Math.round(parseFloat(match[3])),
-        a: match[4] !== undefined ? Math.max(0, Math.min(1, parseFloat(match[4]))) : 1,
-      };
+      const rawH = parseFloat(match[1]);
+      const rawS = parseFloat(match[2]);
+      const rawL = parseFloat(match[3]);
+      const rawA = match[4] !== undefined ? parseFloat(match[4]) : 1;
+      if (
+        Number.isFinite(rawH) &&
+        Number.isFinite(rawS) &&
+        Number.isFinite(rawL) &&
+        Number.isFinite(rawA)
+      ) {
+        return {
+          h: ((Math.round(rawH) % 360) + 360) % 360,
+          s: Math.max(0, Math.min(100, Math.round(rawS))),
+          l: Math.max(0, Math.min(100, Math.round(rawL))),
+          a: Math.max(0, Math.min(1, rawA)),
+        };
+      }
     }
   }
-  return { h: 0, s: 0, l: 0, a: 1 };
+  // 非法色碼回退為透明，避免產出 NaN 或誤轉成不透明純黑
+  return { h: 0, s: 0, l: 0, a: 0 };
 }
 
 export function hslaToString(h: number, s: number, l: number, a: number): string {
@@ -708,6 +778,7 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
     throw new Error('範本格式錯誤：elements 必須為陣列');
   }
 
+  const seenIds = new Set<string>();
   const elements: BadgeElement[] = bc.elements.map((item, idx) => {
     if (typeof item !== 'object' || item === null) {
       throw new Error(`範本格式錯誤：第 ${idx + 1} 個元素無效`);
@@ -718,8 +789,12 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
     }
     const num = (key: string, fallback: number) =>
       typeof el[key] === 'number' && Number.isFinite(el[key]) ? (el[key] as number) : fallback;
+    const rawId = typeof el.id === 'string' && el.id ? el.id : '';
+    let id = rawId && !seenIds.has(rawId) ? rawId : createId();
+    while (seenIds.has(id)) id = createId();
+    seenIds.add(id);
     return {
-      id: typeof el.id === 'string' && el.id ? el.id : createId(),
+      id,
       type: el.type as BadgeElement['type'],
       content: typeof el.content === 'string' ? el.content : '',
       x: num('x', 0),
@@ -754,9 +829,9 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
       imageUrl: typeof el.imageUrl === 'string' ? el.imageUrl : undefined,
       opacity: isFiniteNum(el.opacity) ? Math.max(0, Math.min(100, el.opacity)) : undefined,
       zIndex: num('zIndex', idx + 1),
-      scale: isFiniteNum(el.scale) ? el.scale : undefined,
-      origWidth: isFiniteNum(el.origWidth) ? el.origWidth : undefined,
-      origHeight: isFiniteNum(el.origHeight) ? el.origHeight : undefined,
+      scale: isFiniteNum(el.scale) && el.scale > 0 ? el.scale : undefined,
+      origWidth: isFiniteNum(el.origWidth) && el.origWidth > 0 ? el.origWidth : undefined,
+      origHeight: isFiniteNum(el.origHeight) && el.origHeight > 0 ? el.origHeight : undefined,
       shapeKind:
         typeof el.shapeKind === 'string' && VALID_SHAPES.has(el.shapeKind)
           ? (el.shapeKind as ShapeKind)
@@ -784,10 +859,15 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
   });
 
   const bgPattern = parseBgPattern(bc.bgPattern);
+  const rawBgImage =
+    typeof bc.backgroundImage === 'string' && bc.backgroundImage !== ''
+      ? bc.backgroundImage
+      : null;
   const badgeConfig: BadgeConfig = {
     width: bc.width,
     height: bc.height,
-    backgroundImage: typeof bc.backgroundImage === 'string' ? bc.backgroundImage : null,
+    backgroundImage:
+      rawBgImage ?? (bgPattern ? buildBackgroundSvg(bgPattern, bc.width, bc.height) : null),
     ...(bgPattern ? { bgPattern } : {}),
     bgOpacity: isFiniteNum(bc.bgOpacity) ? Math.max(0, Math.min(100, bc.bgOpacity)) : 100,
     bgOriginalWidth:
@@ -907,9 +987,10 @@ export function computeRotatedResize(
   const cx = start.x + start.width / 2 + (hx * dw * cos - hy * dh * sin) / 2;
   const cy = start.y + start.height / 2 + (hx * dw * sin + hy * dh * cos) / 2;
 
+  const round1 = (v: number) => Math.round(v * 10) / 10 || 0;
   return {
-    x: Math.round(cx - width / 2),
-    y: Math.round(cy - height / 2),
+    x: round1(cx - width / 2),
+    y: round1(cy - height / 2),
     width,
     height,
   };

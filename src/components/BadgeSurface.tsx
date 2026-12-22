@@ -10,6 +10,7 @@ interface Props {
   missingFieldMode?: 'empty' | 'bracket';
   guidesLayer?: React.ReactNode;
   topLayer?: React.ReactNode;
+  overlayLayer?: React.ReactNode;
   renderElement?: (el: BadgeElement, displayText: string) => React.ReactNode;
   onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
 }
@@ -25,10 +26,14 @@ export default function BadgeSurface({
   missingFieldMode = 'empty',
   guidesLayer,
   topLayer,
+  overlayLayer,
   renderElement,
   onPointerDown,
 }: Props) {
-  return (
+  const widthPx = `${badgeConfig.width * SCALE}px`;
+  const heightPx = `${badgeConfig.height * SCALE}px`;
+
+  const surface = (
     <div
       onPointerDown={onPointerDown}
       style={{
@@ -36,8 +41,8 @@ export default function BadgeSurface({
         backgroundColor: '#ffffff',
         color: '#0f172a',
         overflow: 'hidden',
-        width: `${badgeConfig.width * SCALE}px`,
-        height: `${badgeConfig.height * SCALE}px`,
+        width: widthPx,
+        height: heightPx,
         boxSizing: 'border-box',
         border: 'none',
         isolation: 'isolate',
@@ -104,6 +109,15 @@ export default function BadgeSurface({
       </div>
 
       {topLayer}
+    </div>
+  );
+
+  if (!overlayLayer) return surface;
+
+  return (
+    <div style={{ position: 'relative', width: widthPx, height: heightPx }}>
+      {surface}
+      {overlayLayer}
     </div>
   );
 }

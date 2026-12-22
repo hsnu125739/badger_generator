@@ -43,7 +43,30 @@
   background: transparent;
 }
 
-/* 瀏覽器原生向量列印模式樣式 */
+/* 瀏覽器原生向量列印模式樣式（@page 置於頂層以相容 Safari 15–16） */
+@page {
+  margin: 0;
+}
+
+/* 螢幕階段採離屏隱藏而非 display: none，保留真實排版尺寸讓 shrink 可於掛載時量測 */
+.print-only {
+  position: fixed;
+  left: -99999px;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.print-sheet {
+  position: relative;
+  background: #ffffff;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
 @media print {
   html,
   body,
@@ -53,6 +76,7 @@
     margin: 0 !important;
     padding: 0 !important;
     height: auto !important;
+    min-height: 0 !important;
     overflow: visible !important;
     display: block !important;
     background: #ffffff !important;
@@ -66,24 +90,26 @@
 
   .print-only {
     display: block !important;
+    position: static;
+    left: auto;
+    top: auto;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .print-sheet {
-    position: relative;
-    background: #ffffff;
-    overflow: hidden;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* 僅非最後一頁強制分頁，避免尾頁夾帶空白頁 */
+  .print-sheet:not(:last-child) {
     break-after: page;
     page-break-after: always;
   }
-
-  .print-sheet:last-child {
-    break-after: auto;
-    page-break-after: auto;
-  }
-}
-
-.print-only {
-  display: none;
 }
 
 /* 隔離 html2canvas 離屏渲染容器，防止繼承 Tailwind v4 的 oklch() 色碼 */

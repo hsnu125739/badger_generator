@@ -117,8 +117,12 @@ export function parseBgPattern(raw: unknown): BgPatternConfig | undefined {
   };
 }
 
-function toSvgDataUri(svg: string): string {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.trim())}`;
+function toSvgDataUri(svg: string, width: number, height: number): string {
+  // 為所有內建 SVG data URI 補上明確數值寬高（2x 解析度），避免 Firefox 載出 0×0 空白背景及 Chrome/Edge 模糊
+  const w = Math.max(1, Math.round(width));
+  const h = Math.max(1, Math.round(height));
+  const sized = svg.trim().replace(/^<svg\s+/, `<svg width="${w}" height="${h}" `);
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(sized)}`;
 }
 
 function colorWithAlpha(color: string, alpha: number): string {
@@ -293,7 +297,7 @@ function buildCornerCurvesSvg(pattern: BgPatternConfig): string {
     <rect width="360" height="216" fill="url(#bg)" fill-opacity="${washAlpha}"/>
     <g transform="${curveScale}">${ribbons}</g>`;
 
-  return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none">
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none">
     <defs>
       <linearGradient id="bg" x1="0" y1="0" x2="1" y2="0.4">
         <stop offset="0%" stop-color="${edgeWash}"/>
@@ -320,7 +324,7 @@ function buildCornerCurvesSvg(pattern: BgPatternConfig): string {
     </defs>
     <rect width="360" height="216" fill="#ffffff"/>
     ${cornerFlip ? `<g transform="${cornerFlip}">${body}</g>` : body}
-  </svg>`);
+  </svg>`;
 }
 
 /** 低多邊形（Low Poly）背景：橫線＋雙斜線半平面裁切多邊形，搭配四角 ±15° 純白中軸漸層與鄰近座標隨機取樣 */
@@ -439,7 +443,8 @@ function buildLowPolySvg(pattern: BgPatternConfig): string {
       poly.pop();
     }
     const area = polyArea(poly);
-    if (poly.length < 3 || area < 0.5) return;
+    // 僅過濾退化近零面積多邊形，搭配連續漸層底色，避免高密度＋小偏移出現白洞
+    if (poly.length < 3 || area < 0.01) return;
     let sx = 0;
     let sy = 0;
     for (const [px, py] of poly) {
@@ -528,11 +533,16 @@ function buildLowPolySvg(pattern: BgPatternConfig): string {
     cells[i].fill = initialFills[pick];
   }
 
+  const rgbHex = (c: [number, number, number]) =>
+    `#${c.map((v) => clampByte(v).toString(16).padStart(2, '0')).join('')}`;
+  const bgLeft = rgbHex(lerpRgb(cTL, cBL, 0.5));
+  const bgRight = rgbHex(lerpRgb(cTR, cBR, 0.5));
+  const underlay = `<defs><linearGradient id="lp-bg" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="${bgLeft}"/><stop offset="50%" stop-color="#ffffff"/><stop offset="100%" stop-color="${bgRight}"/></linearGradient></defs><rect width="${w}" height="${ht}" fill="url(#lp-bg)"/>`;
   const pts = cells.map(({ poly, fill }) => {
     const ptStr = poly.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(' ');
     return `<polygon points="${ptStr}" fill="${fill}" stroke="${fill}" stroke-width="0.6"/>`;
   });
-  return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${ht}" preserveAspectRatio="none">${pts.join('')}</svg>`);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${ht}" preserveAspectRatio="none">${underlay}${pts.join('')}</svg>`;
 }
 
 /** 依完整參數產生向量 SVG 背景圖 data URI（重複紋理依名牌比例產生，任意角度皆無接縫、不變形） */
@@ -543,6 +553,9 @@ export function buildBackgroundSvg(
 ): string {
   const w = Math.max(10, Math.round(badgeWidthMm * SCALE));
   const h = Math.max(10, Math.round(badgeHeightMm * SCALE));
+  // 對應 html2canvas scale: 2 的點陣化解析度，確保 PDF 背景細紋銳利
+  const svgW = w * 2;
+  const svgH = h * 2;
   const c1 = toHexAndAlpha(pattern.color1);
   const c2 = toHexAndAlpha(pattern.color2 ?? '#ffffff');
 
@@ -577,7 +590,7 @@ export function buildBackgroundSvg(
               const [x1, y1, x2, y2] = GRADIENT_COORDS[dir];
               return `<linearGradient id="g" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}">${stops}</linearGradient>`;
             })();
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><defs>${gradDef}</defs><rect width="360" height="216" fill="url(#g)"/></svg>`);
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><defs>${gradDef}</defs><rect width="360" height="216" fill="url(#g)"/></svg>`, svgW, svgH);
     }
     case 'corner-glow': {
       const rMain = clamp(pattern.glowSize ?? 65, BG_PATTERN_LIMITS.glowSize) / 100;
@@ -597,37 +610,37 @@ export function buildBackgroundSvg(
             ? [glow('r1', 0.08, 0.08, rMain, c1), glow('r2', 0.92, 0.94, rSub, c2)]
             : [glow('r1', 0.92, 0.08, rMain, c1), glow('r2', 0.06, 0.94, rSub, c2)];
       const rects = glows.map((_, i) => `<rect width="360" height="216" fill="url(#r${i + 1})"/>`).join('');
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><defs>${glows.join('')}</defs><rect width="360" height="216" fill="#ffffff"/>${rects}</svg>`);
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><defs>${glows.join('')}</defs><rect width="360" height="216" fill="#ffffff"/>${rects}</svg>`, svgW, svgH);
     }
     case 'corner-curves':
-      return buildCornerCurvesSvg(pattern);
+      return toSvgDataUri(buildCornerCurvesSvg(pattern), svgW, svgH);
     case 'low-poly':
-      return buildLowPolySvg(pattern);
+      return toSvgDataUri(buildLowPolySvg(pattern), svgW, svgH);
     case 'dots': {
       const spacing = Math.max(8, Math.min(120, pattern.spacing ?? 24));
       const radius = Math.max(0.4, Math.min(spacing / 3, pattern.size ?? 1.4));
       const q = spacing / 4;
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}"><circle cx="${q}" cy="${q}" r="${radius}" fill="${c1.hex}" fill-opacity="${c1.alpha}"/><circle cx="${q * 3}" cy="${q * 3}" r="${radius}" fill="${c1.hex}" fill-opacity="${c1.alpha}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`);
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}"><circle cx="${q}" cy="${q}" r="${radius}" fill="${c1.hex}" fill-opacity="${c1.alpha}"/><circle cx="${q * 3}" cy="${q * 3}" r="${radius}" fill="${c1.hex}" fill-opacity="${c1.alpha}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`, svgW, svgH);
     }
     case 'stripes': {
       const spacing = Math.max(6, Math.min(120, pattern.spacing ?? 16));
       const size = Math.max(0.5, Math.min(spacing, pattern.size ?? 4));
       const angle = clamp(pattern.angle ?? 45, BG_PATTERN_LIMITS.angle);
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}" patternTransform="rotate(${angle})"><rect x="0" y="0" width="${size}" height="${spacing}" fill="${c1.hex}" fill-opacity="${c1.alpha}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`);
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}" patternTransform="rotate(${angle})"><rect x="0" y="0" width="${size}" height="${spacing}" fill="${c1.hex}" fill-opacity="${c1.alpha}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`, svgW, svgH);
     }
     case 'grid': {
       const spacing = Math.max(8, Math.min(140, pattern.spacing ?? 32));
       const strokeW = Math.max(0.4, Math.min(8, pattern.size ?? 1));
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}"><path d="M${spacing} 0H0V${spacing}" fill="none" stroke="${c1.hex}" stroke-opacity="${c1.alpha}" stroke-width="${strokeW}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`);
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}"><path d="M${spacing} 0H0V${spacing}" fill="none" stroke="${c1.hex}" stroke-opacity="${c1.alpha}" stroke-width="${strokeW}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`, svgW, svgH);
     }
     case 'diamond': {
       const spacing = Math.max(10, Math.min(160, pattern.spacing ?? 40));
       const strokeW = Math.max(0.4, Math.min(8, pattern.size ?? 1.2));
       const angle = clamp(pattern.angle ?? 0, BG_PATTERN_LIMITS.angle);
       const half = spacing / 2;
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}" patternTransform="rotate(${angle})"><path d="M${half} 0L${spacing} ${half}L${half} ${spacing}L0 ${half}Z" fill="none" stroke="${c1.hex}" stroke-opacity="${c1.alpha}" stroke-width="${strokeW}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`);
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid slice"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="${spacing}" height="${spacing}" patternTransform="rotate(${angle})"><path d="M${half} 0L${spacing} ${half}L${half} ${spacing}L0 ${half}Z" fill="none" stroke="${c1.hex}" stroke-opacity="${c1.alpha}" stroke-width="${strokeW}"/></pattern></defs><rect width="${w}" height="${h}" fill="${c2.hex}" fill-opacity="${c2.alpha}"/><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`, svgW, svgH);
     }
     case 'paper':
-      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><rect width="360" height="216" fill="${c1.hex}" fill-opacity="${c1.alpha}"/><rect width="360" height="216" fill="${c2.hex}" fill-opacity="${c2.alpha}"/></svg>`);
+      return toSvgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none"><rect width="360" height="216" fill="${c1.hex}" fill-opacity="${c1.alpha}"/><rect width="360" height="216" fill="${c2.hex}" fill-opacity="${c2.alpha}"/></svg>`, svgW, svgH);
   }
 }

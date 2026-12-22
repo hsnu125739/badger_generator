@@ -102,6 +102,40 @@ describe('parseSheetRows', () => {
     assert.deepEqual(parsed.excelData[0], { 姓名: '2026 年度研討會', 單位: '' });
     assert.deepEqual(parsed.excelData[2], { 姓名: '王小明', 單位: '研發部' });
   });
+
+  it('防範原型鍵名、重複 Object.prototype 欄名與去重二次撞名', () => {
+    const result = parseSheetRows(
+      [
+        ['__proto__', 'constructor', 'prototype', 'toString', 'toString'],
+        ['a', 'b', 'c', 'd', 'e'],
+      ],
+      true,
+    );
+    assert.deepEqual(result.columns, [
+      '欄位-__proto__',
+      '欄位-constructor',
+      '欄位-prototype',
+      'toString（第4欄）',
+      'toString（第5欄）',
+    ]);
+    assert.equal(new Set(result.columns).size, 5);
+    assert.equal(result.excelData[0]['欄位-__proto__'], 'a');
+    assert.equal(result.excelData[0]['toString（第4欄）'], 'd');
+    assert.equal(result.excelData[0]['toString（第5欄）'], 'e');
+
+    const secondary = parseSheetRows(
+      [
+        ['姓名', '姓名', '姓名（第1欄）'],
+        ['甲', '乙', '丙'],
+      ],
+      true,
+    );
+    assert.equal(new Set(secondary.columns).size, 3);
+    assert.deepEqual(
+      secondary.columns.map((col) => secondary.excelData[0][col]),
+      ['甲', '乙', '丙'],
+    );
+  });
 });
 
 describe('calculatePrintLayout', () => {
@@ -164,6 +198,30 @@ describe('calculatePrintLayout', () => {
     assert.equal(layout.rows, 0);
     assert.equal(layout.badgesPerPage, 0);
   });
+
+  it('不對稱邊界勾選置中時於可列印區域內置中，不越過邊界', () => {
+    const layout = calculatePrintLayout(90, 54, {
+      ...INITIAL_PRINT_CONFIG,
+      pageSize: 'A4',
+      orientation: 'portrait',
+      marginLeft: 20,
+      marginRight: 5,
+      marginTop: 30,
+      marginBottom: 5,
+      spacingX: 0,
+      spacingY: 0,
+      centerX: true,
+      centerY: true,
+    });
+    const gridW = layout.cols * 90;
+    const gridH = layout.rows * 54;
+    assert.equal(layout.offsetX, 20 + (layout.availableWidth - gridW) / 2);
+    assert.equal(layout.offsetY, 30 + (layout.availableHeight - gridH) / 2);
+    assert.ok(layout.offsetX >= 20);
+    assert.ok(layout.offsetX + gridW <= layout.pageWidth - 5 + 1e-6);
+    assert.ok(layout.offsetY >= 30);
+    assert.ok(layout.offsetY + gridH <= layout.pageHeight - 5 + 1e-6);
+  });
 });
 
 describe('color helpers', () => {
@@ -188,6 +246,16 @@ describe('color helpers', () => {
     assert.equal(hslaToHex(c.h, c.s, c.l), '#ff0000');
     const h = parseColor('hsla(240, 100%, 50%, 0.8)');
     assert.deepEqual(h, { h: 240, s: 100, l: 50, a: 0.8 });
+  });
+
+  it('parseColor 支援大小寫、數值夾限且非法字串安全回退為透明（不產出 NaN 或純黑）', () => {
+    assert.deepEqual(parseColor('RGBA(255, 0, 0, 1.5)'), { h: 0, s: 100, l: 50, a: 1 });
+    assert.deepEqual(parseColor('RGB(0, 255, 0)'), { h: 120, s: 100, l: 50, a: 1 });
+    assert.deepEqual(parseColor('HSL(-30, 150%, -10%, 2)'), { h: 330, s: 100, l: 0, a: 1 });
+    assert.deepEqual(parseColor('not-a-color'), { h: 0, s: 0, l: 0, a: 0 });
+    assert.deepEqual(parseColor('rgb(1..2, 0, 0)'), { h: 0, s: 0, l: 0, a: 0 });
+    assert.deepEqual(parseColor('#xyz'), { h: 0, s: 0, l: 0, a: 0 });
+    assert.equal(colorToHexInput('not-a-color'), 'transparent');
   });
 });
 
@@ -306,6 +374,47 @@ describe('parseTemplateJson', () => {
     assert.equal(parsed.badgeConfig.backgroundScale, 100);
     assert.equal(parsed.printConfig?.marginTop, undefined);
   });
+
+  it('去重重複 el.id、限制圖片尺寸比例為正數並以 bgPattern 重建缺失背景圖', () => {
+    const parsed = parseTemplateJson({
+      version: 1,
+      badgeConfig: {
+        width: 90,
+        height: 54,
+        backgroundImage: null,
+        bgPattern: { id: 'dots', color1: '#2563eb' },
+        elements: [
+          {
+            id: 'dup',
+            type: 'image',
+            content: 'Logo1',
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 40,
+            scale: 0,
+            origWidth: -10,
+            origHeight: Infinity,
+          },
+          {
+            id: 'dup',
+            type: 'text',
+            content: 'A',
+            x: 0,
+            y: 0,
+            width: 80,
+            height: 20,
+          },
+        ],
+      },
+    });
+    const [img, txt] = parsed.badgeConfig.elements;
+    assert.notEqual(img.id, txt.id);
+    assert.equal(img.scale, undefined);
+    assert.equal(img.origWidth, undefined);
+    assert.equal(img.origHeight, undefined);
+    assert.ok(parsed.badgeConfig.backgroundImage?.startsWith('data:image/svg+xml;charset=utf-8,'));
+  });
 });
 
 describe('decodeCsvBuffer', () => {
@@ -318,6 +427,29 @@ describe('decodeCsvBuffer', () => {
     // "姓名" 的 Big5 位元組：A9 6D A6 57
     const big5Bytes = new Uint8Array([0xa9, 0x6d, 0xa6, 0x57, 0x0a, 0x41, 0x2c, 0x42]);
     assert.equal(decodeCsvBuffer(big5Bytes.buffer), '姓名\nA,B');
+  });
+
+  it('支援 UTF-16LE 與 UTF-16BE BOM 解碼', () => {
+    const str = '姓名,A';
+    const le = new Uint8Array(2 + str.length * 2);
+    le[0] = 0xff;
+    le[1] = 0xfe;
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      le[2 + i * 2] = code & 0xff;
+      le[2 + i * 2 + 1] = code >> 8;
+    }
+    assert.equal(decodeCsvBuffer(le.buffer), str);
+
+    const be = new Uint8Array(2 + str.length * 2);
+    be[0] = 0xfe;
+    be[1] = 0xff;
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      be[2 + i * 2] = code >> 8;
+      be[2 + i * 2 + 1] = code & 0xff;
+    }
+    assert.equal(decodeCsvBuffer(be.buffer), str);
   });
 });
 
@@ -348,6 +480,31 @@ describe('getCropMarkSegments', () => {
   it('spacing 足夠大時每張名牌皆保有完整 8 段角落標記', () => {
     const segs = getCropMarkSegments(4, 2, 10, 10, 90, 54, 10, 10, 3, 1);
     assert.equal(segs.length, 4 * 8);
+  });
+
+  it('末頁單軸緊貼不壓覆相鄰名牌、間距 1~7.9mm 產生內部標記且窄邊界裁切至 >= 0', () => {
+    // 末頁 3 張 2 欄緊貼：(1,0) 左下垂直與 (0,1) 右上水平不可沿相鄰名牌邊線繪製
+    const lastPage = getCropMarkSegments(3, 2, 10, 10, 90, 54, 0, 0, 3, 1);
+    for (const s of lastPage) {
+      const alongSharedRight =
+        Math.abs(s.x1 - 100) < 1e-6 && Math.abs(s.x2 - 100) < 1e-6 && Math.max(s.y1, s.y2) > 64 && Math.min(s.y1, s.y2) < 118;
+      const alongSharedBottom =
+        Math.abs(s.y1 - 64) < 1e-6 && Math.abs(s.y2 - 64) < 1e-6 && Math.max(s.x1, s.x2) > 100 && Math.min(s.x1, s.x2) < 190;
+      assert.equal(alongSharedRight || alongSharedBottom, false, `seg touches neighbor: ${JSON.stringify(s)}`);
+    }
+
+    // 間距 4mm 應產生完全落在 (100, 104) 間距內的水平裁切標記
+    const midSpacing = getCropMarkSegments(2, 2, 10, 10, 90, 54, 4, 4, 3, 1);
+    const innerHoriz = midSpacing.filter(
+      (s) => Math.abs(s.y1 - s.y2) < 1e-6 && Math.min(s.x1, s.x2) > 100 && Math.max(s.x1, s.x2) < 104,
+    );
+    assert.ok(innerHoriz.length > 0);
+
+    // 窄邊界 offsetX=2, offsetY=2 不應產生負座標線段
+    const narrow = getCropMarkSegments(1, 1, 2, 2, 90, 54, 0, 0, 3, 1);
+    for (const s of narrow) {
+      assert.ok(s.x1 >= 0 && s.x2 >= 0 && s.y1 >= 0 && s.y2 >= 0, `negative seg: ${JSON.stringify(s)}`);
+    }
   });
 });
 
@@ -1048,6 +1205,20 @@ describe('rotated resize helpers', () => {
     };
     assert.ok(Math.abs(anchorAfter.x - anchorBefore.x) <= 1);
     assert.ok(Math.abs(anchorAfter.y - anchorBefore.y) <= 1);
+  });
+
+  it('computeRotatedResize 單軸縮放保留另一軸小數精度', () => {
+    const start = { x: 10.4, y: 20.5, width: 100, height: 40.5 };
+    const resizedX = computeRotatedResize(start, 0, 'right', 10, 0);
+    assert.equal(resizedX.width, 110);
+    assert.equal(resizedX.height, 40.5);
+    assert.equal(resizedX.x, 10.4);
+    assert.equal(resizedX.y, 20.5);
+
+    const resizedY = computeRotatedResize(start, 0, 'bottom', 0, 10);
+    assert.equal(resizedY.width, 100);
+    assert.equal(resizedY.x, 10.4);
+    assert.equal(resizedY.y, 20.5);
   });
 
   it('getRotatedResizeCursor 依旋轉角度切換正確的游標方向', () => {

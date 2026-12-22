@@ -179,22 +179,85 @@ export default function Step2Inspector({
   onAddCustomFont,
   onStepChange,
 }: Props) {
-  const lastPatternEditRef = useRef<{ key: string; at: number; after: BadgeConfig } | null>(null);
+  const lastPatternEditRef = useRef<{ key: string; at: number } | null>(null);
   const activeSliderDragRef = useRef<{ key: string; pushed: boolean } | null>(null);
+  const pendingOwnSnapshotsRef = useRef<Set<BadgeConfig>>(new Set());
   const panelRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const sheetDragCleanupRef = useRef<(() => void) | null>(null);
   const [mobileHeight, setMobileHeight] = useState<number | null>(null);
+  const [bgPresetsOpen, setBgPresetsOpen] = useState(
+    () => Boolean(badgeConfig.bgPattern) || (badgeConfig.elements.length === 0 && !badgeConfig.backgroundImage),
+  );
+  const [shapeDecosOpen, setShapeDecosOpen] = useState(
+    () =>
+      isAdminMode ||
+      badgeConfig.elements.some((el) => Boolean(el.decoId)) ||
+      badgeConfig.elements.length === 0,
+  );
   const badgePxWidth = badgeConfig.width * SCALE;
   const badgePxHeight = badgeConfig.height * SCALE;
 
-  useEffect(() => () => sheetDragCleanupRef.current?.(), []);
+  const startSliderDrag = (key: string) => {
+    activeSliderDragRef.current = { key, pushed: false };
+  };
 
-  // 若期間發生任何其他操作（含 Undo/Redo），重置滑桿復原合併視窗
-  useEffect(() => {
-    if (lastPatternEditRef.current && badgeConfig !== lastPatternEditRef.current.after) {
+  const endSliderDrag = (key?: string) => {
+    if (!key || activeSliderDragRef.current?.key === key) {
+      activeSliderDragRef.current = null;
+    }
+    if (!key || lastPatternEditRef.current?.key === key) {
       lastPatternEditRef.current = null;
     }
+  };
+
+  useEffect(() => () => sheetDragCleanupRef.current?.(), []);
+
+  useEffect(() => {
+    const clearAll = () => endSliderDrag();
+    window.addEventListener('pointerup', clearAll);
+    window.addEventListener('pointercancel', clearAll);
+    window.addEventListener('blur', clearAll);
+    return () => {
+      window.removeEventListener('pointerup', clearAll);
+      window.removeEventListener('pointercancel', clearAll);
+      window.removeEventListener('blur', clearAll);
+    };
+  }, []);
+
+  // 手機旋轉或視窗縮放時重新夾限面板高度，避免橫向畫面把畫布壓扁至 0px
+  useEffect(() => {
+    const clampMobileHeight = () => {
+      if (window.matchMedia('(min-width: 1024px)').matches) return;
+      const panel = panelRef.current;
+      const header = headerRef.current;
+      if (!panel || !header) return;
+      const minH = Math.ceil(header.getBoundingClientRect().height);
+      const parentH = panel.parentElement?.getBoundingClientRect().height ?? window.innerHeight;
+      const maxH = Math.max(minH, Math.round(parentH - 120));
+      setMobileHeight((prev) => (prev === null ? null : Math.max(minH, Math.min(maxH, prev))));
+    };
+    window.addEventListener('resize', clampMobileHeight);
+    window.addEventListener('orientationchange', clampMobileHeight);
+    return () => {
+      window.removeEventListener('resize', clampMobileHeight);
+      window.removeEventListener('orientationchange', clampMobileHeight);
+    };
+  }, []);
+
+  // 若期間發生任何外部操作（含 Undo/Redo 回到舊快照），重置拖曳與復原合併狀態
+  useEffect(() => {
+    const pending = pendingOwnSnapshotsRef.current;
+    if (pending.has(badgeConfig)) {
+      for (const snap of pending) {
+        pending.delete(snap);
+        if (snap === badgeConfig) break;
+      }
+      return;
+    }
+    pending.clear();
+    activeSliderDragRef.current = null;
+    lastPatternEditRef.current = null;
   }, [badgeConfig]);
 
   const bgThumbs = useMemo(
@@ -260,32 +323,70 @@ export default function Step2Inspector({
 
   const updateBgPattern = (patch: Partial<BgPatternConfig>, coalesceKey?: string) => {
     const now = Date.now();
+    const drag = activeSliderDragRef.current;
+    const inActiveDrag = coalesceKey !== undefined && drag !== null && drag.key === coalesceKey;
     const last = lastPatternEditRef.current;
-    const canCoalesce =
-      coalesceKey !== undefined &&
-      last !== null &&
-      last.key === coalesceKey &&
-      last.after === badgeConfig &&
-      now - last.at < 500;
+    const isColorKey = coalesceKey === 'color1' || coalesceKey === 'color2';
+    const canCoalesce = inActiveDrag
+      ? drag.pushed
+      : coalesceKey !== undefined &&
+        !isColorKey &&
+        last !== null &&
+        last.key === coalesceKey &&
+        now - last.at < 500;
     let nextSnapshot: BadgeConfig | null = null;
     onCommitBadgeConfig(
       (prev) => {
         if (!prev.bgPattern) return prev;
-        const nextPattern: BgPatternConfig = { ...prev.bgPattern, ...patch };
+        const currentPattern = prev.bgPattern;
+        const changed = (Object.keys(patch) as (keyof BgPatternConfig)[]).some(
+          (key) => currentPattern[key] !== patch[key],
+        );
+        if (!changed) return prev;
+        const nextPattern: BgPatternConfig = { ...currentPattern, ...patch };
         nextSnapshot = {
           ...prev,
           bgPattern: nextPattern,
           backgroundImage: buildBackgroundSvg(nextPattern, prev.width, prev.height),
         };
+        pendingOwnSnapshotsRef.current.add(nextSnapshot);
         return nextSnapshot;
       },
       undefined,
       canCoalesce,
     );
-    if (coalesceKey && nextSnapshot) {
-      lastPatternEditRef.current = { key: coalesceKey, at: now, after: nextSnapshot };
-    } else {
+    if (nextSnapshot) {
+      if (inActiveDrag) drag.pushed = true;
+      lastPatternEditRef.current =
+        coalesceKey && (inActiveDrag || !isColorKey) ? { key: coalesceKey, at: now } : null;
+    } else if (!inActiveDrag) {
       lastPatternEditRef.current = null;
+    }
+  };
+
+  const updateBgOpacity = (nextVal: number) => {
+    const key = 'bgOpacity';
+    const now = Date.now();
+    const drag = activeSliderDragRef.current;
+    const inActiveDrag = drag !== null && drag.key === key;
+    const last = lastPatternEditRef.current;
+    const canCoalesce = inActiveDrag
+      ? drag.pushed
+      : last !== null && last.key === key && now - last.at < 500;
+    let nextSnapshot: BadgeConfig | null = null;
+    onCommitBadgeConfig(
+      (prev) => {
+        if ((prev.bgOpacity ?? 100) === nextVal) return prev;
+        nextSnapshot = { ...prev, bgOpacity: nextVal };
+        pendingOwnSnapshotsRef.current.add(nextSnapshot);
+        return nextSnapshot;
+      },
+      undefined,
+      canCoalesce,
+    );
+    if (nextSnapshot) {
+      if (inActiveDrag) drag.pushed = true;
+      lastPatternEditRef.current = { key, at: now };
     }
   };
 
@@ -300,10 +401,7 @@ export default function Step2Inspector({
     const last = lastPatternEditRef.current;
     const canCoalesce = inActiveDrag
       ? drag.pushed
-      : last !== null &&
-        last.key === coalesceKey &&
-        last.after === badgeConfig &&
-        now - last.at < 600;
+      : last !== null && last.key === coalesceKey && now - last.at < 600;
     let nextSnapshot: BadgeConfig | null = null;
     onCommitBadgeConfig(
       (prev) => {
@@ -317,6 +415,7 @@ export default function Step2Inspector({
           ...prev,
           elements: prev.elements.map((el) => (el.id === id ? { ...el, ...updates } : el)),
         };
+        pendingOwnSnapshotsRef.current.add(nextSnapshot);
         return nextSnapshot;
       },
       undefined,
@@ -324,17 +423,17 @@ export default function Step2Inspector({
     );
     if (nextSnapshot) {
       if (inActiveDrag) drag.pushed = true;
-      lastPatternEditRef.current = { key: coalesceKey, at: now, after: nextSnapshot };
+      lastPatternEditRef.current = { key: coalesceKey, at: now };
     }
   };
 
-  const endSliderDrag = (key: string) => {
+  const updateElementColor = (id: string, updates: Partial<BadgeElement>, key: string) => {
     if (activeSliderDragRef.current?.key === key) {
-      activeSliderDragRef.current = null;
+      updateElementCoalesced(id, updates, key);
+      return;
     }
-    if (lastPatternEditRef.current?.key === key) {
-      lastPatternEditRef.current = null;
-    }
+    endSliderDrag();
+    onUpdateElement(id, updates);
   };
 
   const handleToggleShapeDeco = (deco: CatalogShapeDeco) => {
@@ -391,6 +490,10 @@ export default function Step2Inspector({
         backgroundImage: dataUrl,
         bgPattern: undefined,
         backgroundMode: 'stretch',
+        bgOpacity: 100,
+        backgroundScale: 100,
+        backgroundX: 0,
+        backgroundY: 0,
         bgOriginalWidth: width / SCALE,
         bgOriginalHeight: height / SCALE,
       }));
@@ -435,6 +538,7 @@ export default function Step2Inspector({
 
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (window.matchMedia('(min-width: 1024px)').matches) return;
+    if (!e.isPrimary || e.button !== 0) return;
     const panel = panelRef.current;
     const header = headerRef.current;
     if (!panel || !header) return;
@@ -442,6 +546,7 @@ export default function Step2Inspector({
     e.preventDefault();
     sheetDragCleanupRef.current?.();
 
+    const activePointerId = e.pointerId;
     const startY = e.clientY;
     const startH = panel.getBoundingClientRect().height;
     const minH = Math.ceil(header.getBoundingClientRect().height);
@@ -451,6 +556,7 @@ export default function Step2Inspector({
     let latestH = startH;
 
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== activePointerId) return;
       const dy = ev.clientY - startY;
       if (Math.abs(dy) >= 4) moved = true;
       latestH = Math.max(minH, Math.min(maxH, Math.round(startH - dy)));
@@ -460,11 +566,17 @@ export default function Step2Inspector({
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('pointercancel', onCancel);
       if (sheetDragCleanupRef.current === cleanup) sheetDragCleanupRef.current = null;
     };
 
-    const onUp = () => {
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== activePointerId) return;
+      cleanup();
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== activePointerId) return;
       cleanup();
       if (!moved && startH <= minH + 8) {
         setMobileHeight(null);
@@ -476,7 +588,7 @@ export default function Step2Inspector({
     sheetDragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   return (
@@ -487,13 +599,13 @@ export default function Step2Inspector({
           ? ({ '--inspector-h': `${mobileHeight}px` } as React.CSSProperties)
           : undefined
       }
-      className="w-full lg:w-80 h-[var(--inspector-h,44dvh)] lg:h-full bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col z-20 shrink-0 min-h-0 overflow-hidden"
+      className="relative w-full lg:w-80 h-[var(--inspector-h,44dvh)] lg:h-full bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col z-20 shrink-0 min-h-0"
     >
       <div
         ref={headerRef}
         data-inspector-drag-header
         onPointerDown={handleHeaderPointerDown}
-        className="relative px-4 pt-3 pb-2.5 lg:py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0 cursor-row-resize lg:cursor-default touch-none lg:touch-auto select-none"
+        className="order-1 relative px-4 pt-3 pb-2.5 lg:py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0 cursor-row-resize lg:cursor-default touch-none lg:touch-auto select-none"
       >
         <span
           aria-hidden="true"
@@ -523,7 +635,7 @@ export default function Step2Inspector({
       {templateMsg && (
         <div
           role={templateMsg.type === 'err' ? 'alert' : 'status'}
-          className={`px-4 py-2 text-xs flex items-center justify-between border-b shrink-0 ${
+          className={`order-2 max-lg:absolute max-lg:bottom-full max-lg:left-2 max-lg:right-2 max-lg:mb-2 max-lg:rounded-lg max-lg:shadow-md max-lg:border px-4 py-2 text-xs flex items-center justify-between border-b shrink-0 z-30 ${
             templateMsg.type === 'err'
               ? 'bg-red-50 text-red-700 border-red-200'
               : 'bg-indigo-50 text-indigo-700 border-indigo-200'
@@ -533,13 +645,14 @@ export default function Step2Inspector({
           <button
             type="button"
             onClick={() => onSetTemplateMsg(null)}
-            className="ml-2 font-medium opacity-75 hover:opacity-100 cursor-pointer"
+            className="ml-2 font-medium opacity-75 hover:opacity-100 cursor-pointer shrink-0"
           >
             關閉
           </button>
         </div>
       )}
 
+      <div className="order-3 flex-1 min-h-0 overflow-hidden flex flex-col">
       <div className="flex-1 min-h-0 overflow-y-auto thin-scroll p-4 space-y-4">
         {!selectedElement ? (
           <div className="space-y-4">
@@ -650,6 +763,8 @@ export default function Step2Inspector({
                       <BgPatternControls
                         pattern={badgeConfig.bgPattern}
                         onChange={updateBgPattern}
+                        onScrubStart={startSliderDrag}
+                        onScrubEnd={endSliderDrag}
                       />
                     ) : (
                       <div>
@@ -686,32 +801,11 @@ export default function Step2Inspector({
                           max="100"
                           step="1"
                           value={badgeConfig.bgOpacity ?? 100}
-                          onChange={(e) => {
-                            const nextVal = parseInt(e.target.value, 10);
-                            const now = Date.now();
-                            const last = lastPatternEditRef.current;
-                            const canCoalesce =
-                              last !== null &&
-                              last.key === 'bgOpacity' &&
-                              last.after === badgeConfig &&
-                              now - last.at < 500;
-                            let nextSnapshot: BadgeConfig | null = null;
-                            onCommitBadgeConfig(
-                              (prev) => {
-                                nextSnapshot = { ...prev, bgOpacity: nextVal };
-                                return nextSnapshot;
-                              },
-                              undefined,
-                              canCoalesce,
-                            );
-                            if (nextSnapshot) {
-                              lastPatternEditRef.current = {
-                                key: 'bgOpacity',
-                                at: now,
-                                after: nextSnapshot,
-                              };
-                            }
-                          }}
+                          onPointerDown={() => startSliderDrag('bgOpacity')}
+                          onPointerUp={() => endSliderDrag('bgOpacity')}
+                          onPointerCancel={() => endSliderDrag('bgOpacity')}
+                          onBlur={() => endSliderDrag('bgOpacity')}
+                          onChange={(e) => updateBgOpacity(parseInt(e.target.value, 10))}
                           className="w-full accent-indigo-600"
                         />
                         <span className="text-xs text-gray-600 font-semibold min-w-[4ch] text-right tabular-nums">
@@ -819,7 +913,8 @@ export default function Step2Inspector({
               {/* 內建背景樣式 */}
               <details
                 className="rounded-lg border border-slate-200 bg-slate-50/70"
-                open={Boolean(badgeConfig.bgPattern) || (badgeConfig.elements.length === 0 && !badgeConfig.backgroundImage)}
+                open={bgPresetsOpen}
+                onToggle={(e) => setBgPresetsOpen(e.currentTarget.open)}
               >
                 <summary className="px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
                   內建背景樣式
@@ -866,7 +961,8 @@ export default function Step2Inspector({
               {/* 獨立形狀裝飾庫（可多選切換） */}
               <details
                 className="rounded-lg border border-slate-200 bg-slate-50/70"
-                open={isAdminMode || activeDecoIds.size > 0 || badgeConfig.elements.length === 0}
+                open={shapeDecosOpen}
+                onToggle={(e) => setShapeDecosOpen(e.currentTarget.open)}
               >
                 <summary className="px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none flex items-center justify-between">
                   <span>形狀裝飾庫（可多選）</span>
@@ -1060,7 +1156,7 @@ export default function Step2Inspector({
             </p>
           </div>
         ) : (
-          <div className="space-y-4">
+          <div key={selectedElement.id} className="space-y-4">
             <div className="flex items-center justify-between border-b border-gray-100 pb-2">
               <h4 className="font-semibold text-gray-700 text-sm">
                 {selectedElement.type === 'image'
@@ -1078,17 +1174,26 @@ export default function Step2Inspector({
                     onClick={() => {
                       if (selectedElement.type === 'text') {
                         const trimmed = selectedElement.content.trim();
-                        const matched = columns.find((col) => col === trimmed);
+                        const inner =
+                          trimmed.startsWith('[') && trimmed.endsWith(']') && trimmed.length > 2
+                            ? trimmed.slice(1, -1)
+                            : null;
+                        const matched =
+                          columns.find((col) => col === trimmed) ??
+                          (inner !== null ? columns.find((col) => col === inner) : undefined);
                         onUpdateElement(selectedElement.id, {
                           type: 'data',
-                          content: matched ?? selectedElement.content,
+                          content: matched ?? inner ?? selectedElement.content,
                         });
                       } else {
+                        const field = selectedElement.content;
                         const previewText =
                           previewData !== null &&
-                          Object.prototype.hasOwnProperty.call(previewData, selectedElement.content)
-                            ? previewData[selectedElement.content]
-                            : `[${selectedElement.content}]`;
+                          Object.prototype.hasOwnProperty.call(previewData, field)
+                            ? previewData[field]
+                            : field.startsWith('[') && field.endsWith(']') && field.length > 2
+                              ? field
+                              : `[${field}]`;
                         onUpdateElement(selectedElement.id, {
                           type: 'text',
                           content: previewText,
@@ -1343,7 +1448,15 @@ export default function Step2Inspector({
                     <ColorPicker
                       label="文字顏色"
                       color={selectedElement.color}
-                      onChange={(color) => onUpdateElement(selectedElement.id, { color })}
+                      onScrubStart={() => startSliderDrag(`el-color:${selectedElement.id}`)}
+                      onScrubEnd={() => endSliderDrag(`el-color:${selectedElement.id}`)}
+                      onChange={(color) =>
+                        updateElementColor(
+                          selectedElement.id,
+                          { color },
+                          `el-color:${selectedElement.id}`,
+                        )
+                      }
                     />
                   </div>
                   <div>
@@ -1351,8 +1464,14 @@ export default function Step2Inspector({
                     <ColorPicker
                       label="背景底色"
                       color={selectedElement.backgroundColor || 'transparent'}
+                      onScrubStart={() => startSliderDrag(`el-bg:${selectedElement.id}`)}
+                      onScrubEnd={() => endSliderDrag(`el-bg:${selectedElement.id}`)}
                       onChange={(color) =>
-                        onUpdateElement(selectedElement.id, { backgroundColor: color })
+                        updateElementColor(
+                          selectedElement.id,
+                          { backgroundColor: color },
+                          `el-bg:${selectedElement.id}`,
+                        )
                       }
                       allowTransparent
                     />
@@ -1364,8 +1483,14 @@ export default function Step2Inspector({
                   <ColorPicker
                     label="文字光暈"
                     color={selectedElement.textGlowColor || 'transparent'}
+                    onScrubStart={() => startSliderDrag(`el-glow:${selectedElement.id}`)}
+                    onScrubEnd={() => endSliderDrag(`el-glow:${selectedElement.id}`)}
                     onChange={(color) =>
-                      onUpdateElement(selectedElement.id, { textGlowColor: color })
+                      updateElementColor(
+                        selectedElement.id,
+                        { textGlowColor: color },
+                        `el-glow:${selectedElement.id}`,
+                      )
                     }
                     allowTransparent
                   />
@@ -1450,12 +1575,7 @@ export default function Step2Inspector({
                         max={maxScale}
                         step="0.01"
                         value={Math.min(currentScale, maxScale)}
-                        onPointerDown={() => {
-                          activeSliderDragRef.current = {
-                            key: `img-scale:${selectedElement.id}`,
-                            pushed: false,
-                          };
-                        }}
+                        onPointerDown={() => startSliderDrag(`img-scale:${selectedElement.id}`)}
                         onPointerUp={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
                         onPointerCancel={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
                         onBlur={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
@@ -1506,12 +1626,7 @@ export default function Step2Inspector({
                       step="1"
                       aria-label="圖片不透明度滑桿"
                       value={currentOpacity}
-                      onPointerDown={() => {
-                        activeSliderDragRef.current = {
-                          key: `img-opacity:${selectedElement.id}`,
-                          pushed: false,
-                        };
-                      }}
+                      onPointerDown={() => startSliderDrag(`img-opacity:${selectedElement.id}`)}
                       onPointerUp={() => endSliderDrag(`img-opacity:${selectedElement.id}`)}
                       onPointerCancel={() => endSliderDrag(`img-opacity:${selectedElement.id}`)}
                       onBlur={() => endSliderDrag(`img-opacity:${selectedElement.id}`)}
@@ -1580,8 +1695,14 @@ export default function Step2Inspector({
                         <ColorPicker
                           label="填滿顏色"
                           color={selectedElement.fillColor || '#4f46e5'}
+                          onScrubStart={() => startSliderDrag(`shape-fill:${selectedElement.id}`)}
+                          onScrubEnd={() => endSliderDrag(`shape-fill:${selectedElement.id}`)}
                           onChange={(color) =>
-                            onUpdateElement(selectedElement.id, { fillColor: color })
+                            updateElementColor(
+                              selectedElement.id,
+                              { fillColor: color },
+                              `shape-fill:${selectedElement.id}`,
+                            )
                           }
                           allowTransparent
                         />
@@ -1594,8 +1715,14 @@ export default function Step2Inspector({
                       <ColorPicker
                         label={isLine || (isWave && !waveFill) ? '線條顏色' : '邊框顏色'}
                         color={selectedElement.strokeColor || 'transparent'}
+                        onScrubStart={() => startSliderDrag(`shape-stroke:${selectedElement.id}`)}
+                        onScrubEnd={() => endSliderDrag(`shape-stroke:${selectedElement.id}`)}
                         onChange={(color) =>
-                          onUpdateElement(selectedElement.id, { strokeColor: color })
+                          updateElementColor(
+                            selectedElement.id,
+                            { strokeColor: color },
+                            `shape-stroke:${selectedElement.id}`,
+                          )
                         }
                         allowTransparent
                       />
@@ -1685,12 +1812,7 @@ export default function Step2Inspector({
                         step="1"
                         aria-label="三角形頂點位置滑桿"
                         value={selectedElement.triangleApex ?? 50}
-                        onPointerDown={() => {
-                          activeSliderDragRef.current = {
-                            key: `tri-apex:${selectedElement.id}`,
-                            pushed: false,
-                          };
-                        }}
+                        onPointerDown={() => startSliderDrag(`tri-apex:${selectedElement.id}`)}
                         onPointerUp={() => endSliderDrag(`tri-apex:${selectedElement.id}`)}
                         onPointerCancel={() => endSliderDrag(`tri-apex:${selectedElement.id}`)}
                         onBlur={() => endSliderDrag(`tri-apex:${selectedElement.id}`)}
@@ -1714,11 +1836,21 @@ export default function Step2Inspector({
                           checked={waveFill}
                           onChange={(e) => {
                             const checked = e.target.checked;
+                            const needsStrokeColor =
+                              !checked &&
+                              (!selectedElement.strokeColor ||
+                                selectedElement.strokeColor === 'transparent');
+                            const fallbackStrokeColor =
+                              selectedElement.fillColor &&
+                              selectedElement.fillColor !== 'transparent'
+                                ? selectedElement.fillColor
+                                : DEFAULT_THEME_COLOR;
                             onUpdateElement(selectedElement.id, {
                               waveFill: checked,
-                              ...(!checked && (selectedElement.strokeWidth ?? 0) < 1
+                              ...(!checked && (selectedElement.strokeWidth ?? 0) < 2
                                 ? { strokeWidth: 2 }
                                 : {}),
+                              ...(needsStrokeColor ? { strokeColor: fallbackStrokeColor } : {}),
                             });
                           }}
                           className="w-4 h-4 accent-indigo-600 rounded"
@@ -1897,12 +2029,7 @@ export default function Step2Inspector({
                   step="1"
                   aria-label="旋轉角度滑桿"
                   value={selectedElement.rotation ?? 0}
-                  onPointerDown={() => {
-                    activeSliderDragRef.current = {
-                      key: `rot:${selectedElement.id}`,
-                      pushed: false,
-                    };
-                  }}
+                  onPointerDown={() => startSliderDrag(`rot:${selectedElement.id}`)}
                   onPointerUp={() => endSliderDrag(`rot:${selectedElement.id}`)}
                   onPointerCancel={() => endSliderDrag(`rot:${selectedElement.id}`)}
                   onBlur={() => endSliderDrag(`rot:${selectedElement.id}`)}
@@ -1958,6 +2085,7 @@ export default function Step2Inspector({
           <span>下一步：預覽輸出</span>
           <ArrowRight size={16} />
         </button>
+      </div>
       </div>
     </div>
   );

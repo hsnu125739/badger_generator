@@ -68,15 +68,64 @@ function getDisplayPxPerMm(): number {
   return window.matchMedia(MOBILE_DENSITY_QUERY).matches ? MOBILE_PX_PER_MM : DESKTOP_PX_PER_MM;
 }
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  'range',
+  'checkbox',
+  'radio',
+  'button',
+  'submit',
+  'reset',
+  'color',
+  'file',
+]);
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
   const tag = target.tagName;
-  return (
-    tag === 'INPUT' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT' ||
-    target.isContentEditable
-  );
+  if (tag === 'TEXTAREA') return true;
+  if (tag === 'INPUT') {
+    return !NON_TEXT_INPUT_TYPES.has((target as HTMLInputElement).type.toLowerCase());
+  }
+  return false;
+}
+
+function isArrowNavigationTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.tagName === 'SELECT') return true;
+  return target.tagName === 'INPUT' && (target as HTMLInputElement).type.toLowerCase() === 'range';
+}
+
+function getRotatedAABB(
+  rect: { x: number; y: number; width: number; height: number },
+  rotationDeg = 0,
+): { x: number; y: number; width: number; height: number } {
+  if (!rotationDeg) return rect;
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(rad));
+  const sin = Math.abs(Math.sin(rad));
+  const width = rect.width * cos + rect.height * sin;
+  const height = rect.width * sin + rect.height * cos;
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  return { x: cx - width / 2, y: cy - height / 2, width, height };
+}
+
+function areElementsEqual(a: BadgeElement[], b: BadgeElement[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const ea = a[i];
+    const eb = b[i];
+    if (ea === eb) continue;
+    const keysA = Object.keys(ea) as (keyof BadgeElement)[];
+    const keysB = Object.keys(eb) as (keyof BadgeElement)[];
+    if (keysA.length !== keysB.length) return false;
+    for (const k of keysA) {
+      if (ea[k] !== eb[k]) return false;
+    }
+  }
+  return true;
 }
 
 export default function Step2({
@@ -110,6 +159,7 @@ export default function Step2({
     id: string;
     patch: Partial<BadgeElement>;
   } | null>(null);
+  const [dragPreview, setDragPreview] = useState<{ id: string; x: number; y: number } | null>(null);
   const [templateMsg, setTemplateMsg] = useState<TemplateMsg>(null);
 
   const [historyCounts, setHistoryCounts] = useState({ past: 0, future: 0 });
@@ -145,7 +195,10 @@ export default function Step2({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShapeMenuOpen(false);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setShapeMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -172,7 +225,16 @@ export default function Step2({
   }, [excelData, selectedRowIndices]);
 
   const safePreviewIdx = previewRows.length > 0 ? Math.min(previewIdx, previewRows.length - 1) : 0;
-  const previewData = previewRows[safePreviewIdx] ?? adminPreviewData ?? null;
+  const previewData = useMemo(() => {
+    const raw = previewRows[safePreviewIdx] ?? adminPreviewData ?? null;
+    if (!raw || excludedColumns.length === 0) return raw;
+    const excluded = new Set(excludedColumns);
+    const filtered: Record<string, string> = {};
+    for (const key of Object.keys(raw)) {
+      if (!excluded.has(key)) filtered[key] = raw[key];
+    }
+    return filtered;
+  }, [previewRows, safePreviewIdx, adminPreviewData, excludedColumns]);
 
   const badgePxWidth = badgeConfig.width * SCALE;
   const badgePxHeight = badgeConfig.height * SCALE;
@@ -193,10 +255,18 @@ export default function Step2({
     ro.observe(el);
     const mql = window.matchMedia(MOBILE_DENSITY_QUERY);
     const onMediaChange = () => setDisplayPxPerMm(getDisplayPxPerMm());
-    mql.addEventListener('change', onMediaChange);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onMediaChange);
+    } else {
+      mql.addListener(onMediaChange);
+    }
     return () => {
       ro.disconnect();
-      mql.removeEventListener('change', onMediaChange);
+      if (typeof mql.removeEventListener === 'function') {
+        mql.removeEventListener('change', onMediaChange);
+      } else {
+        mql.removeListener(onMediaChange);
+      }
     };
   }, [badgePxWidth, badgePxHeight]);
 
@@ -226,7 +296,15 @@ export default function Step2({
         (Object.keys(printConfigPatch) as (keyof PrintConfig)[]).some(
           (k) => printConfigPatch[k] !== currentPrint[k],
         );
-      if (nextBadge === currentBadge && !printChanged) return;
+      const badgeUnchanged =
+        nextBadge === currentBadge ||
+        (Object.keys(nextBadge).length === Object.keys(currentBadge).length &&
+          (Object.keys(nextBadge) as (keyof BadgeConfig)[]).every((k) =>
+            k === 'elements'
+              ? areElementsEqual(currentBadge.elements, nextBadge.elements)
+              : nextBadge[k] === currentBadge[k],
+          ));
+      if (badgeUnchanged && !printChanged) return;
       if (!replaceLast || historyRef.current.past.length === 0) {
         historyRef.current.past = [
           ...historyRef.current.past.slice(-(MAX_HISTORY - 1)),
@@ -245,7 +323,15 @@ export default function Step2({
     [updateState, syncHistoryCounts],
   );
 
+  const clearInteraction = useCallback(() => {
+    resizeCleanupRef.current?.();
+    setElementDraft(null);
+    setDragPreview(null);
+    setSnapGuides({ x: [], y: [] });
+  }, []);
+
   const handleUndo = useCallback(() => {
+    clearInteraction();
     const h = historyRef.current;
     if (h.past.length === 0) return;
     const previous = h.past[h.past.length - 1];
@@ -258,9 +344,10 @@ export default function Step2({
     printConfigRef.current = previous.printConfig;
     syncHistoryCounts();
     updateState(previous);
-  }, [updateState, syncHistoryCounts]);
+  }, [updateState, syncHistoryCounts, clearInteraction]);
 
   const handleRedo = useCallback(() => {
+    clearInteraction();
     const h = historyRef.current;
     if (h.future.length === 0) return;
     const next = h.future[0];
@@ -273,7 +360,7 @@ export default function Step2({
     printConfigRef.current = next.printConfig;
     syncHistoryCounts();
     updateState(next);
-  }, [updateState, syncHistoryCounts]);
+  }, [updateState, syncHistoryCounts, clearInteraction]);
 
   const handleAddElement = (type: 'text' | 'data') => {
     let content = '固定文字';
@@ -310,25 +397,30 @@ export default function Step2({
   };
 
   const handleUpdateElement = useCallback(
-    (id: string, updates: Partial<BadgeElement>) => {
-      commitBadgeConfig((prev) => {
-        const target = prev.elements.find((el) => el.id === id);
-        if (!target) return prev;
-        const changed = (Object.keys(updates) as (keyof BadgeElement)[]).some(
-          (key) => target[key] !== updates[key],
-        );
-        if (!changed) return prev;
-        return {
-          ...prev,
-          elements: prev.elements.map((el) => (el.id === id ? { ...el, ...updates } : el)),
-        };
-      });
+    (id: string, updates: Partial<BadgeElement>, replaceLast = false) => {
+      commitBadgeConfig(
+        (prev) => {
+          const target = prev.elements.find((el) => el.id === id);
+          if (!target) return prev;
+          const changed = (Object.keys(updates) as (keyof BadgeElement)[]).some(
+            (key) => target[key] !== updates[key],
+          );
+          if (!changed) return prev;
+          return {
+            ...prev,
+            elements: prev.elements.map((el) => (el.id === id ? { ...el, ...updates } : el)),
+          };
+        },
+        undefined,
+        replaceLast,
+      );
     },
     [commitBadgeConfig],
   );
 
   const handleDeleteElement = useCallback(
     (id: string) => {
+      clearInteraction();
       commitBadgeConfig((prev) => {
         if (!prev.elements.some((el) => el.id === id)) return prev;
         return {
@@ -338,7 +430,7 @@ export default function Step2({
       });
       setSelectedId((curr) => (curr === id ? null : curr));
     },
-    [commitBadgeConfig],
+    [commitBadgeConfig, clearInteraction],
   );
 
   const handleAddShape = (kind: ShapeKind) => {
@@ -414,6 +506,7 @@ export default function Step2({
       if (!selectedId) return;
 
       if (e.key === 'Escape') {
+        clearInteraction();
         setSelectedId(null);
         return;
       }
@@ -428,27 +521,37 @@ export default function Step2({
         return;
       }
 
+      if (e.altKey || mod || isArrowNavigationTarget(e.target)) return;
+
       const step = e.shiftKey ? 10 : 1;
       const el = badgeConfigRef.current.elements.find((item) => item.id === selectedId);
       if (!el) return;
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        handleUpdateElement(selectedId, { x: el.x - step });
+        handleUpdateElement(selectedId, { x: el.x - step }, e.repeat);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        handleUpdateElement(selectedId, { x: el.x + step });
+        handleUpdateElement(selectedId, { x: el.x + step }, e.repeat);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        handleUpdateElement(selectedId, { y: el.y - step });
+        handleUpdateElement(selectedId, { y: el.y - step }, e.repeat);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        handleUpdateElement(selectedId, { y: el.y + step });
+        handleUpdateElement(selectedId, { y: el.y + step }, e.repeat);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedId, handleDeleteElement, handleDuplicateElement, handleUpdateElement, handleUndo, handleRedo]);
+  }, [
+    selectedId,
+    clearInteraction,
+    handleDeleteElement,
+    handleDuplicateElement,
+    handleUpdateElement,
+    handleUndo,
+    handleRedo,
+  ]);
 
   const handleImageElementUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.target;
@@ -750,11 +853,14 @@ export default function Step2({
         {/* Main Editor Area */}
         <div
           ref={viewportRef}
-          className="flex-1 min-h-0 overflow-auto thin-scroll canvas-workspace flex items-center justify-center p-6 lg:p-8 relative"
-          onPointerDown={() => setSelectedId(null)}
+          className="flex-1 min-h-0 overflow-auto thin-scroll canvas-workspace flex p-6 lg:p-8 relative"
+          onPointerDown={() => {
+            clearInteraction();
+            setSelectedId(null);
+          }}
         >
           <div
-            className="shadow-[0_12px_36px_-12px_rgba(15,23,42,0.24)] ring-1 ring-slate-900/5 bg-white"
+            className="m-auto shadow-[0_12px_36px_-12px_rgba(15,23,42,0.24)] ring-1 ring-slate-900/5 bg-white"
             style={{
               width: `${badgePxWidth * effectiveZoom}px`,
               height: `${badgePxHeight * effectiveZoom}px`,
@@ -778,44 +884,45 @@ export default function Step2({
                 topLayer={topLayer}
                 onPointerDown={(e) => {
                   e.stopPropagation();
+                  clearInteraction();
                   setSelectedId(null);
                 }}
-                renderElement={(el, displayText) => {
-                  const isSelected = el.id === selectedId;
+                overlayLayer={(() => {
+                  if (!selectedElement) return null;
+                  const el = selectedElement;
                   const canResize = el.type !== 'image';
                   const isTriangle = el.type === 'shape' && el.shapeKind === 'triangle';
                   const activePatch =
                     elementDraft && elementDraft.id === el.id ? elementDraft.patch : null;
-                  const renderedEl = activePatch ? { ...el, ...activePatch } : el;
-                  const box = renderedEl;
+                  const dragPos = dragPreview && dragPreview.id === el.id ? dragPreview : null;
+                  const box: BadgeElement = {
+                    ...el,
+                    ...activePatch,
+                    ...(dragPos ? { x: dragPos.x, y: dragPos.y } : {}),
+                  };
                   const rotation = el.rotation ?? 0;
-                  const apexPct = Math.max(0, Math.min(100, renderedEl.triangleApex ?? 50));
+                  const apexPct = Math.max(0, Math.min(100, box.triangleApex ?? 50));
                   const isBottomWhileMultiple =
                     badgeConfig.elements.length > 1 && el.zIndex < badgeConfig.elements.length;
-                  const placeTagBelow = box.y < 28 * invZoom;
-                  const handleSize = 8 * invZoom;
-                  const cornerHit = 12 * invZoom;
+                  const selAabb = getRotatedAABB(box, rotation);
+                  const placeTagBelow = selAabb.y < 28 * invZoom;
+                  const cornerHit = Math.min(12 * invZoom, box.width * 0.25, box.height * 0.25);
+                  const handleSize = Math.min(8 * invZoom, Math.max(3, Math.min(box.width, box.height) * 0.35));
                   const edgeOut = 3 * invZoom;
                   const edgeInY = Math.min(3 * invZoom, box.height / 4);
                   const edgeInX = Math.min(3 * invZoom, box.width / 4);
                   const strokeW = Math.max(1, 2 * invZoom);
                   const whiteHaloW = strokeW + Math.max(0.75, 1.25 * invZoom);
                   const borderW = Math.max(0.75, 1.5 * invZoom);
-                  const snapAt = (x: number, y: number) =>
-                    computeSnap(
-                      { x, y, width: el.width, height: el.height },
-                      badgePxWidth,
-                      badgePxHeight,
-                      badgeConfigRef.current.elements.filter((o) => o.id !== el.id),
-                      5 * invZoom,
-                    );
 
                   const startResize = (dir: ResizeHandleDir) => (e: React.PointerEvent) => {
+                    if (e.button !== 0) return;
                     e.stopPropagation();
                     e.preventDefault();
                     resizeCleanupRef.current?.();
                     setSelectedId(el.id);
 
+                    const pointerId = e.pointerId;
                     const start: ResizeRect = { x: el.x, y: el.y, width: el.width, height: el.height };
                     const startX = e.clientX;
                     const startY = e.clientY;
@@ -824,6 +931,7 @@ export default function Step2({
                     let moved = false;
 
                     const onMove = (ev: PointerEvent) => {
+                      if (ev.pointerId !== pointerId) return;
                       const dx = (ev.clientX - startX) / zoom;
                       const dy = (ev.clientY - startY) / zoom;
                       latest = computeRotatedResize(start, rotation, dir, dx, dy);
@@ -838,13 +946,15 @@ export default function Step2({
                       if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
                     };
 
-                    const onUp = () => {
+                    const onUp = (ev: PointerEvent) => {
+                      if (ev.pointerId !== pointerId) return;
                       cleanup();
                       setElementDraft(null);
                       if (moved) handleUpdateElement(el.id, latest);
                     };
 
-                    const onCancel = () => {
+                    const onCancel = (ev: PointerEvent) => {
+                      if (ev.pointerId !== pointerId) return;
                       cleanup();
                       setElementDraft(null);
                     };
@@ -856,11 +966,13 @@ export default function Step2({
                   };
 
                   const startApexDrag = (e: React.PointerEvent) => {
+                    if (e.button !== 0) return;
                     e.stopPropagation();
                     e.preventDefault();
                     resizeCleanupRef.current?.();
                     setSelectedId(el.id);
 
+                    const pointerId = e.pointerId;
                     const startApex = Math.max(0, Math.min(100, el.triangleApex ?? 50));
                     const startX = e.clientX;
                     const startY = e.clientY;
@@ -873,6 +985,7 @@ export default function Step2({
                     let moved = false;
 
                     const onMove = (ev: PointerEvent) => {
+                      if (ev.pointerId !== pointerId) return;
                       const dx = (ev.clientX - startX) / zoom;
                       const dy = (ev.clientY - startY) / zoom;
                       const du = dx * cos + dy * sin;
@@ -888,13 +1001,15 @@ export default function Step2({
                       if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
                     };
 
-                    const onUp = () => {
+                    const onUp = (ev: PointerEvent) => {
+                      if (ev.pointerId !== pointerId) return;
                       cleanup();
                       setElementDraft(null);
                       if (moved) handleUpdateElement(el.id, { triangleApex: latest });
                     };
 
-                    const onCancel = () => {
+                    const onCancel = (ev: PointerEvent) => {
+                      if (ev.pointerId !== pointerId) return;
                       cleanup();
                       setElementDraft(null);
                     };
@@ -920,12 +1035,7 @@ export default function Step2({
                   }[] = [
                     {
                       dir: 'top',
-                      style: {
-                        top: -edgeOut,
-                        left: 0,
-                        right: 0,
-                        height: edgeOut + edgeInY,
-                      },
+                      style: { top: -edgeOut, left: 0, right: 0, height: edgeOut + edgeInY },
                       showPill: box.width >= 24 * invZoom,
                       pillStyle: {
                         width: Math.min(16 * invZoom, box.width * 0.4),
@@ -935,12 +1045,7 @@ export default function Step2({
                     },
                     {
                       dir: 'bottom',
-                      style: {
-                        bottom: -edgeOut,
-                        left: 0,
-                        right: 0,
-                        height: edgeOut + edgeInY,
-                      },
+                      style: { bottom: -edgeOut, left: 0, right: 0, height: edgeOut + edgeInY },
                       showPill: box.width >= 24 * invZoom,
                       pillStyle: {
                         width: Math.min(16 * invZoom, box.width * 0.4),
@@ -950,12 +1055,7 @@ export default function Step2({
                     },
                     {
                       dir: 'left',
-                      style: {
-                        left: -edgeOut,
-                        top: 0,
-                        bottom: 0,
-                        width: edgeOut + edgeInX,
-                      },
+                      style: { left: -edgeOut, top: 0, bottom: 0, width: edgeOut + edgeInX },
                       showPill: box.height >= 24 * invZoom,
                       pillStyle: {
                         height: Math.min(16 * invZoom, box.height * 0.4),
@@ -965,12 +1065,7 @@ export default function Step2({
                     },
                     {
                       dir: 'right',
-                      style: {
-                        right: -edgeOut,
-                        top: 0,
-                        bottom: 0,
-                        width: edgeOut + edgeInX,
-                      },
+                      style: { right: -edgeOut, top: 0, bottom: 0, width: edgeOut + edgeInX },
                       showPill: box.height >= 24 * invZoom,
                       pillStyle: {
                         height: Math.min(16 * invZoom, box.height * 0.4),
@@ -988,6 +1083,169 @@ export default function Step2({
                   ];
 
                   return (
+                    <div
+                      className="pointer-events-none absolute inset-0"
+                      style={{ zIndex: 20, overflow: 'visible' }}
+                    >
+                      {/* 正向選取標籤（依旋轉後 AABB 定位，不隨元素旋轉倒立） */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute flex items-center whitespace-nowrap rounded bg-indigo-600 text-white font-semibold shadow-sm"
+                        style={{
+                          left: `${selAabb.x}px`,
+                          top: placeTagBelow
+                            ? `${selAabb.y + selAabb.height + 6 * invZoom}px`
+                            : `${selAabb.y - 6 * invZoom}px`,
+                          transform: placeTagBelow ? undefined : 'translateY(-100%)',
+                          fontSize: `${11 * invZoom}px`,
+                          lineHeight: 1.2,
+                          padding: `${2.5 * invZoom}px ${6 * invZoom}px`,
+                        }}
+                      >
+                        {isBottomWhileMultiple
+                          ? `選取中 · #${el.zIndex}（暫置頂）`
+                          : `選取中 · #${el.zIndex}`}
+                      </div>
+
+                      {/* 選取外框與控制點置於 overflow: hidden 之外，貼邊/超界仍可操作 */}
+                      <div
+                        className="pointer-events-none absolute"
+                        style={{
+                          left: `${box.x}px`,
+                          top: `${box.y}px`,
+                          width: `${box.width}px`,
+                          height: `${box.height}px`,
+                          transform: rotation ? `rotate(${rotation}deg)` : undefined,
+                          transformOrigin: 'center center',
+                          boxShadow: `0 0 0 ${strokeW}px #4f46e5, 0 0 0 ${whiteHaloW}px rgba(255,255,255,0.92), 0 ${6 * invZoom}px ${18 * invZoom}px rgba(15,23,42,0.22)`,
+                        }}
+                      >
+                        {canResize && (
+                          <>
+                            {edgeHandles.map(({ dir, style, showPill, pillStyle }) => (
+                              <div
+                                key={dir}
+                                {...handleBindings(dir)}
+                                className="absolute flex items-center justify-center pointer-events-auto touch-none"
+                                style={{
+                                  ...style,
+                                  zIndex: 1,
+                                  cursor: getRotatedResizeCursor(dir, rotation),
+                                }}
+                              >
+                                {showPill && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute bg-white"
+                                    style={{
+                                      ...pillStyle,
+                                      border: `${borderW}px solid #4f46e5`,
+                                      borderRadius: '999px',
+                                      boxSizing: 'border-box',
+                                    }}
+                                  />
+                                )}
+                              </div>
+                            ))}
+
+                            {cornerHandles.map(({ dir, style }) => (
+                              <div
+                                key={dir}
+                                {...handleBindings(dir)}
+                                className="absolute flex items-center justify-center pointer-events-auto touch-none"
+                                style={{
+                                  ...style,
+                                  width: `${cornerHit}px`,
+                                  height: `${cornerHit}px`,
+                                  zIndex: 2,
+                                  cursor: getRotatedResizeCursor(dir, rotation),
+                                }}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="pointer-events-none bg-white block"
+                                  style={{
+                                    width: `${handleSize}px`,
+                                    height: `${handleSize}px`,
+                                    border: `${borderW}px solid #4f46e5`,
+                                    borderRadius: `${2 * invZoom}px`,
+                                    boxSizing: 'border-box',
+                                  }}
+                                />
+                              </div>
+                            ))}
+
+                            {isTriangle && (
+                              <div
+                                data-triangle-apex-handle
+                                title={`拖曳調整頂點位置 (${apexPct}%)`}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onTouchStart={(e) => e.stopPropagation()}
+                                onPointerDown={startApexDrag}
+                                className="absolute flex items-center justify-center pointer-events-auto touch-none"
+                                style={{
+                                  left: `${apexPct}%`,
+                                  top: `${Math.min(8 * invZoom, box.height * 0.25)}px`,
+                                  width: `${16 * invZoom}px`,
+                                  height: `${16 * invZoom}px`,
+                                  transform: 'translate(-50%, -50%)',
+                                  zIndex: 3,
+                                  cursor: getRotatedResizeCursor('right', rotation),
+                                }}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="pointer-events-none block shadow-sm"
+                                  style={{
+                                    width: `${8.5 * invZoom}px`,
+                                    height: `${8.5 * invZoom}px`,
+                                    backgroundColor: '#f59e0b',
+                                    border: `${borderW}px solid #ffffff`,
+                                    borderRadius: `${1.5 * invZoom}px`,
+                                    transform: 'rotate(45deg)',
+                                    boxSizing: 'border-box',
+                                  }}
+                                />
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+                renderElement={(el, displayText) => {
+                  const isSelected = el.id === selectedId;
+                  const activePatch =
+                    elementDraft && elementDraft.id === el.id ? elementDraft.patch : null;
+                  const renderedEl = activePatch ? { ...el, ...activePatch } : el;
+                  const box = renderedEl;
+                  const rotation = el.rotation ?? 0;
+                  const moveThreshold = 2 * invZoom;
+                  const snapAt = (x: number, y: number) => {
+                    const movingAabb = getRotatedAABB(
+                      { x, y, width: el.width, height: el.height },
+                      rotation,
+                    );
+                    const otherAabbs = badgeConfigRef.current.elements
+                      .filter((o) => o.id !== el.id)
+                      .map((o) => getRotatedAABB(o, o.rotation ?? 0));
+                    const snap = computeSnap(
+                      movingAabb,
+                      badgePxWidth,
+                      badgePxHeight,
+                      otherAabbs,
+                      5 * invZoom,
+                    );
+                    return {
+                      x: snap.x - (movingAabb.x - x),
+                      y: snap.y - (movingAabb.y - y),
+                      guidesX: snap.guidesX,
+                      guidesY: snap.guidesY,
+                    };
+                  };
+
+                  return (
                     <Rnd
                       scale={effectiveZoom}
                       size={{ width: box.width, height: box.height }}
@@ -995,19 +1253,22 @@ export default function Step2({
                       minWidth={4}
                       minHeight={4}
                       enableResizing={false}
+                      cancel="[data-resize-handle], [data-triangle-apex-handle]"
                       onDragStart={() => {
                         dragMovedRef.current = false;
+                        setDragPreview(null);
                         setSelectedId(el.id);
                       }}
                       onDrag={(_e, d) => {
                         if (
                           !dragMovedRef.current &&
-                          Math.abs(d.x - el.x) < 1 &&
-                          Math.abs(d.y - el.y) < 1
+                          Math.abs(d.x - el.x) < moveThreshold &&
+                          Math.abs(d.y - el.y) < moveThreshold
                         ) {
                           return;
                         }
                         dragMovedRef.current = true;
+                        setDragPreview({ id: el.id, x: d.x, y: d.y });
                         if (!showGuides) {
                           if (snapGuides.x.length || snapGuides.y.length) {
                             setSnapGuides({ x: [], y: [] });
@@ -1026,6 +1287,7 @@ export default function Step2({
                       }}
                       onDragStop={(_e, d) => {
                         setSnapGuides({ x: [], y: [] });
+                        setDragPreview(null);
                         if (!dragMovedRef.current) return;
                         dragMovedRef.current = false;
                         const pos = showGuides ? snapAt(d.x, d.y) : d;
@@ -1036,7 +1298,7 @@ export default function Step2({
                         pointerEvents: 'none',
                       }}
                     >
-                      {/* 內層旋轉容器：視覺、點選與 8 向縮放控制點皆隨 rotate() 同步 */}
+                      {/* 內層旋轉容器：視覺與點選範圍皆隨 rotate() 同步 */}
                       <div
                         onPointerDown={(e: React.PointerEvent) => {
                           e.stopPropagation();
@@ -1050,128 +1312,9 @@ export default function Step2({
                           cursor: 'move',
                           transform: rotation ? `rotate(${rotation}deg)` : undefined,
                           transformOrigin: 'center center',
-                          boxShadow: isSelected
-                            ? `0 0 0 ${strokeW}px #4f46e5, 0 0 0 ${whiteHaloW}px rgba(255,255,255,0.92), 0 ${6 * invZoom}px ${18 * invZoom}px rgba(15,23,42,0.22)`
-                            : undefined,
                         }}
                       >
                         <ElementContent element={renderedEl} displayText={displayText} />
-                        {isSelected && (
-                          <>
-                            <div
-                              aria-hidden="true"
-                              className="pointer-events-none absolute flex items-center whitespace-nowrap rounded bg-indigo-600 text-white font-semibold shadow-sm"
-                              style={{
-                                left: `${box.x < 0 ? -box.x + 2 * invZoom : 0}px`,
-                                top: placeTagBelow ? '100%' : undefined,
-                                bottom: placeTagBelow ? undefined : '100%',
-                                marginTop: placeTagBelow ? `${6 * invZoom}px` : undefined,
-                                marginBottom: placeTagBelow ? undefined : `${6 * invZoom}px`,
-                                fontSize: `${11 * invZoom}px`,
-                                lineHeight: 1.2,
-                                padding: `${2.5 * invZoom}px ${6 * invZoom}px`,
-                              }}
-                            >
-                              {isBottomWhileMultiple
-                                ? `選取中 · #${el.zIndex}（暫置頂）`
-                                : `選取中 · #${el.zIndex}`}
-                            </div>
-
-                            {canResize && (
-                              <>
-                                {edgeHandles.map(({ dir, style, showPill, pillStyle }) => (
-                                  <div
-                                    key={dir}
-                                    {...handleBindings(dir)}
-                                    className="absolute flex items-center justify-center"
-                                    style={{
-                                      ...style,
-                                      zIndex: 1,
-                                      cursor: getRotatedResizeCursor(dir, rotation),
-                                      touchAction: 'none',
-                                    }}
-                                  >
-                                    {showPill && (
-                                      <span
-                                        aria-hidden="true"
-                                        className="pointer-events-none absolute bg-white"
-                                        style={{
-                                          ...pillStyle,
-                                          border: `${borderW}px solid #4f46e5`,
-                                          borderRadius: `${999}px`,
-                                          boxSizing: 'border-box',
-                                        }}
-                                      />
-                                    )}
-                                  </div>
-                                ))}
-
-                                {cornerHandles.map(({ dir, style }) => (
-                                  <div
-                                    key={dir}
-                                    {...handleBindings(dir)}
-                                    className="absolute flex items-center justify-center"
-                                    style={{
-                                      ...style,
-                                      width: `${cornerHit}px`,
-                                      height: `${cornerHit}px`,
-                                      zIndex: 2,
-                                      cursor: getRotatedResizeCursor(dir, rotation),
-                                      touchAction: 'none',
-                                    }}
-                                  >
-                                    <span
-                                      aria-hidden="true"
-                                      className="pointer-events-none bg-white block"
-                                      style={{
-                                        width: `${handleSize}px`,
-                                        height: `${handleSize}px`,
-                                        border: `${borderW}px solid #4f46e5`,
-                                        borderRadius: `${2 * invZoom}px`,
-                                        boxSizing: 'border-box',
-                                      }}
-                                    />
-                                  </div>
-                                ))}
-
-                                {isTriangle && (
-                                  <div
-                                    data-triangle-apex-handle
-                                    title={`拖曳調整頂點位置 (${apexPct}%)`}
-                                    onMouseDown={(e) => e.stopPropagation()}
-                                    onTouchStart={(e) => e.stopPropagation()}
-                                    onPointerDown={startApexDrag}
-                                    className="absolute flex items-center justify-center"
-                                    style={{
-                                      left: `${apexPct}%`,
-                                      top: `${Math.min(8 * invZoom, box.height * 0.25)}px`,
-                                      width: `${16 * invZoom}px`,
-                                      height: `${16 * invZoom}px`,
-                                      transform: 'translate(-50%, -50%)',
-                                      zIndex: 3,
-                                      cursor: getRotatedResizeCursor('right', rotation),
-                                      touchAction: 'none',
-                                    }}
-                                  >
-                                    <span
-                                      aria-hidden="true"
-                                      className="pointer-events-none block shadow-sm"
-                                      style={{
-                                        width: `${8.5 * invZoom}px`,
-                                        height: `${8.5 * invZoom}px`,
-                                        backgroundColor: '#f59e0b',
-                                        border: `${borderW}px solid #ffffff`,
-                                        borderRadius: `${1.5 * invZoom}px`,
-                                        transform: 'rotate(45deg)',
-                                        boxSizing: 'border-box',
-                                      }}
-                                    />
-                                  </div>
-                                )}
-                              </>
-                            )}
-                          </>
-                        )}
                       </div>
                     </Rnd>
                   );

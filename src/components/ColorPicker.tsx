@@ -13,7 +13,10 @@ interface Props {
   color: string;
   onChange: (color: string) => void;
   allowTransparent?: boolean;
+  hideAlpha?: boolean;
   label?: string;
+  onScrubStart?: () => void;
+  onScrubEnd?: () => void;
 }
 
 const BASE_PRESET_COLORS = [
@@ -34,9 +37,15 @@ export default function ColorPicker({
   color,
   onChange,
   allowTransparent = false,
+  hideAlpha = false,
   label = '顏色選擇器',
+  onScrubStart,
+  onScrubEnd,
 }: Props) {
-  const [hsla, setHsla] = useState<HslaColor>(() => parseColor(color));
+  const [hsla, setHsla] = useState<HslaColor>(() => {
+    const parsed = parseColor(color);
+    return hideAlpha ? { ...parsed, a: 1 } : parsed;
+  });
   const [hexInput, setHexInput] = useState(() => colorToHexInput(color));
   const [hexError, setHexError] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
@@ -45,27 +54,52 @@ export default function ColorPicker({
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const isInternalChange = useRef(false);
+  const lastEmittedRef = useRef<string | null>(null);
+  const isScrubbingRef = useRef(false);
+  const onScrubEndRef = useRef(onScrubEnd);
+  onScrubEndRef.current = onScrubEnd;
   const panelId = useId();
+
+  const canBeTransparent = allowTransparent && !hideAlpha;
 
   const presetColors = React.useMemo(
     () =>
-      allowTransparent
+      canBeTransparent
         ? [{ label: '透明', value: 'transparent' }, ...BASE_PRESET_COLORS]
         : BASE_PRESET_COLORS,
-    [allowTransparent],
+    [canBeTransparent],
   );
 
+  const startScrub = () => {
+    if (isScrubbingRef.current) return;
+    isScrubbingRef.current = true;
+    onScrubStart?.();
+  };
+
+  const endScrub = () => {
+    if (!isScrubbingRef.current) return;
+    isScrubbingRef.current = false;
+    onScrubEndRef.current?.();
+  };
+
   useEffect(() => {
-    if (isInternalChange.current) {
-      isInternalChange.current = false;
+    if (!isOpen) endScrub();
+  }, [isOpen]);
+
+  useEffect(() => () => endScrub(), []);
+
+  useEffect(() => {
+    // 僅略過自己剛發出的相同值，避免值未變時旗標卡死而吞掉外部同步
+    if (lastEmittedRef.current === color) {
+      lastEmittedRef.current = null;
       return;
     }
+    lastEmittedRef.current = null;
     const parsed = parseColor(color);
-    setHsla(parsed);
+    setHsla(hideAlpha ? { ...parsed, a: 1 } : parsed);
     setHexInput(colorToHexInput(color));
     setHexError(false);
-  }, [color]);
+  }, [color, hideAlpha]);
 
   // 依觸發按鈕位置計算 fixed 座標，避免被側邊欄 overflow 裁切或超出視窗
   useLayoutEffect(() => {
@@ -73,7 +107,17 @@ export default function ColorPicker({
     const updatePosition = () => {
       if (!triggerRef.current) return;
       const rect = triggerRef.current.getBoundingClientRect();
-      const panelHeight = panelRef.current?.offsetHeight ?? 320;
+      if (
+        rect.bottom < 0 ||
+        rect.top > window.innerHeight ||
+        rect.right < 0 ||
+        rect.left > window.innerWidth
+      ) {
+        setIsOpen(false);
+        return;
+      }
+      const maxHeight = Math.max(0, window.innerHeight - PANEL_MARGIN * 2);
+      const panelHeight = Math.min(panelRef.current?.offsetHeight ?? 320, maxHeight);
 
       let left = rect.left;
       if (left + PANEL_WIDTH > window.innerWidth - PANEL_MARGIN) {
@@ -83,8 +127,12 @@ export default function ColorPicker({
       let top = rect.bottom + 4;
       if (top + panelHeight > window.innerHeight - PANEL_MARGIN) {
         const above = rect.top - panelHeight - 4;
-        top = above >= PANEL_MARGIN ? above : Math.max(PANEL_MARGIN, window.innerHeight - panelHeight - PANEL_MARGIN);
+        top =
+          above >= PANEL_MARGIN
+            ? above
+            : window.innerHeight - panelHeight - PANEL_MARGIN;
       }
+      top = Math.max(PANEL_MARGIN, top);
 
       setPanelPos({ top, left });
     };
@@ -96,11 +144,11 @@ export default function ColorPicker({
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [isOpen]);
+  }, [isOpen, hexError]);
 
   useEffect(() => {
     if (!isOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
+    const handlePointerDown = (event: PointerEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false);
       }
@@ -112,10 +160,10 @@ export default function ColorPicker({
         triggerRef.current?.focus();
       }
     };
-    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen]);
@@ -123,30 +171,40 @@ export default function ColorPicker({
   const isPreset = presetColors.some((c) => c.value.toLowerCase() === color.toLowerCase());
 
   const handlePresetClick = (val: string) => {
-    isInternalChange.current = true;
     const parsed = parseColor(val);
-    setHsla(parsed);
+    setHsla(hideAlpha ? { ...parsed, a: 1 } : parsed);
     setHexInput(val === 'transparent' ? 'transparent' : val);
     setHexError(false);
+    lastEmittedRef.current = val;
     onChange(val);
   };
 
   const handleHslaChange = (key: keyof HslaColor, value: number) => {
-    isInternalChange.current = true;
-    const next = { ...hsla, [key]: value };
+    const nextAlpha = hideAlpha
+      ? 1
+      : key === 'a'
+        ? canBeTransparent
+          ? value
+          : Math.max(0.01, value)
+        : hsla.a <= 0
+          ? 1
+          : hsla.a;
+    const next: HslaColor = { ...hsla, [key]: value, a: nextAlpha };
+    const output = hslaToString(next.h, next.s, next.l, next.a);
     setHsla(next);
     setHexInput(next.a <= 0 ? 'transparent' : hslaToHex(next.h, next.s, next.l));
     setHexError(false);
-    onChange(hslaToString(next.h, next.s, next.l, next.a));
+    lastEmittedRef.current = output;
+    onChange(output);
   };
 
   const handleHexChange = (raw: string) => {
     setHexInput(raw);
     const trimmed = raw.trim().toLowerCase();
-    if (allowTransparent && trimmed === 'transparent') {
-      isInternalChange.current = true;
+    if (canBeTransparent && trimmed === 'transparent') {
       setHsla({ h: 0, s: 0, l: 0, a: 0 });
       setHexError(false);
+      lastEmittedRef.current = 'transparent';
       onChange('transparent');
       return;
     }
@@ -155,12 +213,14 @@ export default function ColorPicker({
       setHexError(true);
       return;
     }
-    isInternalChange.current = true;
-    const parsed = parseColor(normalized);
-    setHsla(parsed);
-    setHexError(false);
     // 直接輸出正規化 Hex，避免經整數 HSL 往返轉換造成色偏
-    onChange(hexToOutputColor(normalized, allowTransparent));
+    const output = hideAlpha
+      ? normalized.slice(0, 7)
+      : hexToOutputColor(normalized, canBeTransparent);
+    setHsla(parseColor(output));
+    setHexError(false);
+    lastEmittedRef.current = output;
+    onChange(output);
   };
 
   const displayColorText = color.toLowerCase() === 'transparent' ? '透明' : color.toUpperCase();
@@ -202,7 +262,7 @@ export default function ColorPicker({
             left: `${panelPos.left}px`,
             width: `${PANEL_WIDTH}px`,
           }}
-          className="z-[10000] bg-white border border-gray-200 rounded-xl shadow-2xl p-4 space-y-3"
+          className="z-[10000] max-h-[calc(100vh-16px)] overflow-y-auto bg-white border border-gray-200 rounded-xl shadow-2xl p-4 space-y-3"
         >
           <div>
             <div className="text-xs text-gray-500 mb-1.5">快速預設</div>
@@ -235,7 +295,7 @@ export default function ColorPicker({
 
           <div>
             <label htmlFor={`${panelId}-hex`} className="block text-xs text-gray-500 mb-1">
-              Hex 色碼{allowTransparent ? '（或 transparent）' : ''}
+              Hex 色碼{canBeTransparent ? '（或 transparent）' : ''}
             </label>
             <input
               id={`${panelId}-hex`}
@@ -271,6 +331,10 @@ export default function ColorPicker({
                 min="0"
                 max="360"
                 value={hsla.h}
+                onPointerDown={startScrub}
+                onPointerUp={endScrub}
+                onPointerCancel={endScrub}
+                onBlur={endScrub}
                 onChange={(e) => handleHslaChange('h', Number(e.target.value))}
                 className="w-full accent-indigo-600"
               />
@@ -286,6 +350,10 @@ export default function ColorPicker({
                 min="0"
                 max="100"
                 value={hsla.s}
+                onPointerDown={startScrub}
+                onPointerUp={endScrub}
+                onPointerCancel={endScrub}
+                onBlur={endScrub}
                 onChange={(e) => handleHslaChange('s', Number(e.target.value))}
                 className="w-full accent-indigo-600"
               />
@@ -301,26 +369,36 @@ export default function ColorPicker({
                 min="0"
                 max="100"
                 value={hsla.l}
+                onPointerDown={startScrub}
+                onPointerUp={endScrub}
+                onPointerCancel={endScrub}
+                onBlur={endScrub}
                 onChange={(e) => handleHslaChange('l', Number(e.target.value))}
                 className="w-full accent-indigo-600"
               />
             </div>
-            <div>
-              <div className="flex justify-between text-xs text-gray-600 mb-0.5">
-                <label htmlFor={`${panelId}-a`}>不透明度 (A)</label>
-                <span>{Math.round(hsla.a * 100)}%</span>
+            {!hideAlpha && (
+              <div>
+                <div className="flex justify-between text-xs text-gray-600 mb-0.5">
+                  <label htmlFor={`${panelId}-a`}>不透明度 (A)</label>
+                  <span>{Math.round(hsla.a * 100)}%</span>
+                </div>
+                <input
+                  id={`${panelId}-a`}
+                  type="range"
+                  min={canBeTransparent ? '0' : '0.01'}
+                  max="1"
+                  step="0.01"
+                  value={hsla.a}
+                  onPointerDown={startScrub}
+                  onPointerUp={endScrub}
+                  onPointerCancel={endScrub}
+                  onBlur={endScrub}
+                  onChange={(e) => handleHslaChange('a', Number(e.target.value))}
+                  className="w-full accent-indigo-600"
+                />
               </div>
-              <input
-                id={`${panelId}-a`}
-                type="range"
-                min={allowTransparent ? '0' : '0.01'}
-                max="1"
-                step="0.01"
-                value={hsla.a}
-                onChange={(e) => handleHslaChange('a', Number(e.target.value))}
-                className="w-full accent-indigo-600"
-              />
-            </div>
+            )}
           </div>
 
           {!isPreset && (

@@ -64,6 +64,13 @@ export function buildDefaultCatalog(): CatalogData {
   return { version: 1, templates, shapeDecos };
 }
 
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeFieldKey(key: string): boolean {
+  const trimmed = key.trim();
+  return trimmed.length > 0 && !UNSAFE_KEYS.has(trimmed);
+}
+
 /** 依畫布中的資料欄位補齊示範資料（保留既有設定值，補上缺少欄位的預設字） */
 export function syncPreviewDataForConfig(
   badgeConfig: BadgeConfig,
@@ -71,12 +78,14 @@ export function syncPreviewDataForConfig(
 ): Record<string, string> {
   const next: Record<string, string> = {};
   for (const el of badgeConfig.elements) {
-    if (el.type !== 'data' || !el.content) continue;
+    if (el.type !== 'data' || !isSafeFieldKey(el.content)) continue;
     if (Object.prototype.hasOwnProperty.call(next, el.content)) continue;
     if (Object.prototype.hasOwnProperty.call(existing, el.content)) {
       next[el.content] = existing[el.content];
     } else {
-      next[el.content] = DEFAULT_DEMO_VALUES[el.content] ?? el.content;
+      next[el.content] = Object.prototype.hasOwnProperty.call(DEFAULT_DEMO_VALUES, el.content)
+        ? DEFAULT_DEMO_VALUES[el.content]
+        : el.content;
     }
   }
   return next;
@@ -90,7 +99,7 @@ export function renameDataField(
   rawNewKey: string,
 ): { badgeConfig: BadgeConfig; previewData: Record<string, string> } | null {
   const newKey = rawNewKey.trim();
-  if (!newKey || newKey === oldKey) return null;
+  if (!isSafeFieldKey(newKey) || newKey === oldKey) return null;
 
   const synced = syncPreviewDataForConfig(badgeConfig, existingPreview);
   const nextElements = badgeConfig.elements.map((el) =>
@@ -98,6 +107,7 @@ export function renameDataField(
   );
   const nextPreview: Record<string, string> = {};
   for (const [k, v] of Object.entries(synced)) {
+    if (!isSafeFieldKey(k)) continue;
     if (k === oldKey) {
       if (!Object.prototype.hasOwnProperty.call(synced, newKey)) {
         nextPreview[newKey] = v;
@@ -134,7 +144,7 @@ export function parseCatalogJson(raw: unknown): CatalogData {
         : {};
     const previewData: Record<string, string> = {};
     for (const [k, v] of Object.entries(rawPreview)) {
-      if (typeof v === 'string') previewData[k] = v;
+      if (typeof v === 'string' && isSafeFieldKey(k)) previewData[k] = v;
     }
     return {
       id: typeof t.id === 'string' && t.id.trim() ? t.id.trim() : createId(),
@@ -213,7 +223,7 @@ export function applyTemplateWithColumns(
         used.add(field);
       }
     }
-    // 第二輪：依常見中英文關鍵字或順序補對應
+    // 第二輪：依常見中英文關鍵字匹配（僅在有命中時指派，避免搶走後續欄位）
     for (const field of uniqueFields) {
       if (fieldMap.has(field)) continue;
       const spec = FIELD_PATTERNS.find(
@@ -222,7 +232,15 @@ export function applyTemplateWithColumns(
       const matched = spec
         ? columns.find((col) => !used.has(col) && spec.patterns.some((p) => matchesPattern(col, p)))
         : undefined;
-      const picked = matched ?? columns.find((col) => !used.has(col));
+      if (matched) {
+        fieldMap.set(field, matched);
+        used.add(matched);
+      }
+    }
+    // 第三輪：尚未對應的模板欄位再依順序補位
+    for (const field of uniqueFields) {
+      if (fieldMap.has(field)) continue;
+      const picked = columns.find((col) => !used.has(col));
       if (picked) {
         fieldMap.set(field, picked);
         used.add(picked);
@@ -327,7 +345,10 @@ export function setCatalogPublishEndpoint(url: string): void {
 }
 
 /** 從遠端載入正式目錄（管理模式優先讀 GitHub Raw 避免等待 Pages 重建，一般訪客讀同源 ./catalog.json） */
-export async function fetchRemoteCatalog(preferRaw = false): Promise<CatalogData> {
+export async function fetchRemoteCatalog(
+  preferRaw = false,
+  throwOnError = false,
+): Promise<CatalogData> {
   const urls = preferRaw
     ? [`${CATALOG_RAW_URL}?t=${Date.now()}`, `./catalog.json?t=${Date.now()}`]
     : [`./catalog.json`];
@@ -341,6 +362,9 @@ export async function fetchRemoteCatalog(preferRaw = false): Promise<CatalogData
     } catch {
       // 嘗試下一個來源或回退內建預設
     }
+  }
+  if (throwOnError) {
+    throw new Error('無法載入線上正式版目錄，請確認網路連線後再試（已保留目前草稿）');
   }
   return buildDefaultCatalog();
 }

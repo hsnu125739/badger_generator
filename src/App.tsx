@@ -84,12 +84,16 @@ function loadSavedTemplate(): {
 export default function App() {
   const [initial] = useState(loadSavedTemplate);
   const skipInitialSaveRef = useRef(initial.loadFailed);
+  const pendingSaveRef = useRef<{ badgeConfig: BadgeConfig; printConfig: PrintConfig } | null>(null);
   const isPopStateRef = useRef(false);
   const [storageWarning, setStorageWarning] = useState<string | null>(
     initial.loadFailed ? '偵測到本機暫存資料損毀，已改用空白版型（重新編輯後會覆寫暫存）。' : null,
   );
+  const [catalogDraftWarning, setCatalogDraftWarning] = useState<string | null>(null);
   const [customFonts, setCustomFonts] = useState<FontOption[]>([]);
   const [isAdminMode, setIsAdminMode] = useState(readIsAdminParam);
+  const isAdminModeRef = useRef(isAdminMode);
+  isAdminModeRef.current = isAdminMode;
   const [initialAdminDraft] = useState<CatalogData | null>(() =>
     readIsAdminParam() ? loadCatalogDraft() : null,
   );
@@ -98,6 +102,9 @@ export default function App() {
   );
   const [catalogLoading, setCatalogLoading] = useState(() => initialAdminDraft === null);
   const [catalogDirty, setCatalogDirty] = useState(() => initialAdminDraft !== null);
+  const catalogRevRef = useRef(initialAdminDraft !== null ? 1 : 0);
+  const [catalogRev, setCatalogRev] = useState(catalogRevRef.current);
+  const [canvasSessionKey, setCanvasSessionKey] = useState(0);
   const [editingTarget, setEditingTarget] = useState<AdminEditTarget>(null);
   const [state, setState] = useState<AppState>({
     step: 1,
@@ -108,6 +115,8 @@ export default function App() {
     badgeConfig: initial.badgeConfig,
     printConfig: initial.printConfig,
   });
+  const stepRef = useRef<1 | 2 | 3>(state.step);
+  stepRef.current = state.step;
 
   const updateState: UpdateStateFn = useCallback((updates) => {
     setState((prev) => {
@@ -126,6 +135,11 @@ export default function App() {
     setCatalogLoading(true);
     void fetchRemoteCatalog(isAdminMode).then((loaded) => {
       if (!active) return;
+      // 載入期間若使用者已產生本機草稿修改，不覆蓋草稿
+      if (catalogRevRef.current > 0) {
+        setCatalogLoading(false);
+        return;
+      }
       setCatalog(loaded);
       setCatalogLoading(false);
     });
@@ -135,12 +149,15 @@ export default function App() {
   }, [isAdminMode]);
 
   const commitCatalog = useCallback((updater: (prev: CatalogData) => CatalogData) => {
+    catalogRevRef.current += 1;
+    setCatalogRev(catalogRevRef.current);
     setCatalog((prev) => {
       const next = updater(prev);
       try {
         saveCatalogDraft(next);
+        setCatalogDraftWarning(null);
       } catch {
-        setStorageWarning('目錄草稿過大，無法暫存至瀏覽器，請盡快點「儲存發布」或「匯出」備份。');
+        setCatalogDraftWarning('目錄草稿過大，無法暫存至瀏覽器，請盡快點「儲存發布」或「匯出」備份。');
       }
       return next;
     });
@@ -148,7 +165,9 @@ export default function App() {
   }, []);
 
   const handleAdminNewTemplate = () => {
+    if (catalogLoading) return;
     updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: 2 });
+    setCanvasSessionKey((k) => k + 1);
     setEditingTarget({
       kind: 'template',
       id: null,
@@ -158,6 +177,7 @@ export default function App() {
   };
 
   const handleAdminEditTemplate = (tpl: CatalogTemplate) => {
+    if (catalogLoading) return;
     updateState({
       badgeConfig: {
         ...tpl.badgeConfig,
@@ -166,6 +186,7 @@ export default function App() {
       },
       step: 2,
     });
+    setCanvasSessionKey((k) => k + 1);
     setEditingTarget({
       kind: 'template',
       id: tpl.id,
@@ -175,6 +196,7 @@ export default function App() {
   };
 
   const handleStartSaveCurrentAsTemplate = () => {
+    if (catalogLoading) return;
     setEditingTarget({
       kind: 'template',
       id: null,
@@ -184,6 +206,7 @@ export default function App() {
   };
 
   const handleAdminPackDeco = () => {
+    if (catalogLoading) return;
     const label = window.prompt('請輸入新形狀裝飾的名稱：', `裝飾 ${catalog.shapeDecos.length + 1}`);
     if (label === null) return;
     try {
@@ -195,6 +218,7 @@ export default function App() {
   };
 
   const handleAdminEditDeco = (deco: CatalogShapeDeco) => {
+    if (catalogLoading) return;
     updateState({
       badgeConfig: {
         ...INITIAL_BADGE_CONFIG,
@@ -204,6 +228,7 @@ export default function App() {
       },
       step: 2,
     });
+    setCanvasSessionKey((k) => k + 1);
     setEditingTarget({ kind: 'deco', id: deco.id, label: deco.label });
   };
 
@@ -212,11 +237,12 @@ export default function App() {
     const renamed = renameDataField(state.badgeConfig, editingTarget.previewData, oldKey, newKey);
     if (!renamed) return;
     updateState({ badgeConfig: renamed.badgeConfig });
+    setCanvasSessionKey((k) => k + 1);
     setEditingTarget({ ...editingTarget, previewData: renamed.previewData });
   };
 
-  const handleSaveEditingTarget = () => {
-    if (!editingTarget) return;
+  const handleSaveEditingTarget = (): boolean => {
+    if (!editingTarget || catalogLoading) return false;
     if (editingTarget.kind === 'template') {
       const label = editingTarget.label.trim() || '未命名模板';
       const syncedPreview = syncPreviewDataForConfig(state.badgeConfig, editingTarget.previewData);
@@ -245,24 +271,36 @@ export default function App() {
         label: nextTpl.label,
         previewData: syncedPreview,
       });
-      return;
+      return true;
     }
 
-    // deco
+    // deco（若原 ID 已不存在於目錄則改為新增，避免靜默遺失）
     try {
       const packed = packCanvasShapesAsDeco(editingTarget.id, editingTarget.label, state.badgeConfig);
-      commitCatalog((prev) => ({
-        ...prev,
-        shapeDecos: prev.shapeDecos.map((d) => (d.id === packed.id ? packed : d)),
-      }));
+      commitCatalog((prev) => {
+        const exists = prev.shapeDecos.some((d) => d.id === packed.id);
+        return {
+          ...prev,
+          shapeDecos: exists
+            ? prev.shapeDecos.map((d) => (d.id === packed.id ? packed : d))
+            : [...prev.shapeDecos, packed],
+        };
+      });
       setEditingTarget({ kind: 'deco', id: packed.id, label: packed.label });
+      return true;
     } catch (err) {
       window.alert(err instanceof Error ? err.message : '更新形狀裝飾失敗');
+      return false;
     }
   };
 
   const handleExitAdmin = () => {
     if (catalogDirty && !window.confirm('尚有未發布的管理草稿，確定要退出管理模式嗎？')) return;
+    clearCatalogDraft();
+    setCatalogDraftWarning(null);
+    setCatalogDirty(false);
+    catalogRevRef.current = 0;
+    setCatalogRev(0);
     const url = new URL(window.location.href);
     url.searchParams.delete('edit');
     window.history.replaceState(window.history.state, '', url.toString());
@@ -276,11 +314,15 @@ export default function App() {
       skipInitialSaveRef.current = false;
       return;
     }
+    pendingSaveRef.current = { badgeConfig: state.badgeConfig, printConfig: state.printConfig };
     const timer = window.setTimeout(() => {
+      const pending = pendingSaveRef.current;
+      if (!pending) return;
+      pendingSaveRef.current = null;
       try {
         localStorage.setItem(
           STORAGE_KEY,
-          serializeTemplateJson(state.badgeConfig, state.printConfig),
+          serializeTemplateJson(pending.badgeConfig, pending.printConfig),
         );
         setStorageWarning(null);
       } catch {
@@ -291,6 +333,29 @@ export default function App() {
     }, 400);
     return () => window.clearTimeout(timer);
   }, [state.badgeConfig, state.printConfig]);
+
+  // 離開或隱藏頁面前立即 flush 尚未寫入的 debounce 設計暫存
+  useEffect(() => {
+    const flushOnLeave = () => {
+      const pending = pendingSaveRef.current;
+      if (!pending) return;
+      pendingSaveRef.current = null;
+      try {
+        localStorage.setItem(
+          STORAGE_KEY,
+          serializeTemplateJson(pending.badgeConfig, pending.printConfig),
+        );
+      } catch {
+        // 離開頁面時無法安全顯示提示
+      }
+    };
+    window.addEventListener('pagehide', flushOnLeave);
+    window.addEventListener('beforeunload', flushOnLeave);
+    return () => {
+      window.removeEventListener('pagehide', flushOnLeave);
+      window.removeEventListener('beforeunload', flushOnLeave);
+    };
+  }, []);
 
   // 進入設計或預覽步驟時按需預載使用到的雲端字型（依字型清單去重，拖曳不重複觸發）
   const fontSignature = Array.from(
@@ -310,12 +375,25 @@ export default function App() {
 
   // 同步瀏覽器上一頁／下一頁與步驟切換（使用 history.state，不改寫網址以相容 GitHub Pages 子路徑）
   useEffect(() => {
-    window.history.replaceState({ badgeStep: 1 }, '');
+    const initialState =
+      window.history.state && typeof window.history.state === 'object'
+        ? (window.history.state as Record<string, unknown>)
+        : {};
+    window.history.replaceState({ ...initialState, badgeStep: stepRef.current }, '');
     const onPopState = (e: PopStateEvent) => {
       const target = (e.state as { badgeStep?: unknown } | null)?.badgeStep;
       const nextStep: 1 | 2 | 3 = target === 2 || target === 3 ? target : 1;
-      isPopStateRef.current = true;
-      setState((prev) => (prev.step === nextStep ? prev : { ...prev, step: nextStep }));
+      if (stepRef.current !== nextStep) {
+        isPopStateRef.current = true;
+        stepRef.current = nextStep;
+        setState((prev) => ({ ...prev, step: nextStep }));
+      }
+      const nextAdmin = readIsAdminParam();
+      if (isAdminModeRef.current !== nextAdmin) {
+        isAdminModeRef.current = nextAdmin;
+        setIsAdminMode(nextAdmin);
+        if (!nextAdmin) setEditingTarget(null);
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -406,6 +484,7 @@ export default function App() {
           step={state.step}
           badgeConfig={state.badgeConfig}
           catalog={catalog}
+          catalogRev={catalogRev}
           catalogLoading={catalogLoading}
           dirty={catalogDirty}
           editingTarget={editingTarget}
@@ -414,23 +493,49 @@ export default function App() {
           onSaveEditingTarget={handleSaveEditingTarget}
           onStartSaveCurrentAsTemplate={handleStartSaveCurrentAsTemplate}
           onRestoreRemote={async () => {
+            if (catalogLoading) return;
+            const remote = await fetchRemoteCatalog(true, true);
             clearCatalogDraft();
-            const remote = await fetchRemoteCatalog(true);
+            setCatalogDraftWarning(null);
+            catalogRevRef.current += 1;
+            setCatalogRev(catalogRevRef.current);
             setCatalog(remote);
             setCatalogDirty(false);
             setEditingTarget(null);
+            setCanvasSessionKey((k) => k + 1);
           }}
           onRestoreBuiltin={() => {
+            if (catalogLoading) return;
             const def = buildDefaultCatalog();
             commitCatalog(() => def);
             setEditingTarget(null);
+            setCanvasSessionKey((k) => k + 1);
           }}
-          onPublished={() => {
+          onPublished={(publishedRev) => {
+            if (catalogRevRef.current !== publishedRev) return false;
             clearCatalogDraft();
+            setCatalogDraftWarning(null);
             setCatalogDirty(false);
+            return true;
           }}
           onExitAdmin={handleExitAdmin}
         />
+      )}
+
+      {catalogDraftWarning && (
+        <div
+          role="alert"
+          className="no-print bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-800 flex items-center justify-between shrink-0"
+        >
+          <span>{catalogDraftWarning}</span>
+          <button
+            type="button"
+            onClick={() => setCatalogDraftWarning(null)}
+            className="ml-4 text-amber-700 hover:text-amber-900 font-medium cursor-pointer"
+          >
+            關閉
+          </button>
+        </div>
       )}
 
       {storageWarning && (
@@ -450,7 +555,7 @@ export default function App() {
       )}
 
       <main className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
-        {state.step === 1 && (
+        <div className={state.step === 1 ? 'flex-1 min-h-0 flex flex-col' : 'hidden no-print'}>
           <Step1
             state={state}
             updateState={updateState}
@@ -459,23 +564,29 @@ export default function App() {
             isAdminMode={isAdminMode}
             onAdminNewTemplate={handleAdminNewTemplate}
             onAdminEditTemplate={handleAdminEditTemplate}
-            onAdminDeleteTemplate={(id) =>
+            onAdminDeleteTemplate={(id) => {
+              if (catalogLoading) return;
               commitCatalog((prev) => ({
                 ...prev,
                 templates: prev.templates.filter((t) => t.id !== id),
-              }))
-            }
-            onAdminMoveTemplate={(id, dir) =>
+              }));
+              setEditingTarget((prev) =>
+                prev?.kind === 'template' && prev.id === id ? null : prev,
+              );
+            }}
+            onAdminMoveTemplate={(id, dir) => {
+              if (catalogLoading) return;
               commitCatalog((prev) => ({
                 ...prev,
                 templates: moveItem(prev.templates, id, dir),
-              }))
-            }
+              }));
+            }}
             onClearEditingTarget={() => setEditingTarget(null)}
           />
-        )}
+        </div>
         {state.step === 2 && (
           <Step2
+            key={canvasSessionKey}
             state={state}
             updateState={updateState}
             customFonts={customFonts}
@@ -493,18 +604,21 @@ export default function App() {
             isAdminMode={isAdminMode}
             onAdminPackDeco={handleAdminPackDeco}
             onAdminEditDeco={handleAdminEditDeco}
-            onAdminDeleteDeco={(id) =>
+            onAdminDeleteDeco={(id) => {
+              if (catalogLoading) return;
               commitCatalog((prev) => ({
                 ...prev,
                 shapeDecos: prev.shapeDecos.filter((d) => d.id !== id),
-              }))
-            }
-            onAdminMoveDeco={(id, dir) =>
+              }));
+              setEditingTarget((prev) => (prev?.kind === 'deco' && prev.id === id ? null : prev));
+            }}
+            onAdminMoveDeco={(id, dir) => {
+              if (catalogLoading) return;
               commitCatalog((prev) => ({
                 ...prev,
                 shapeDecos: moveItem(prev.shapeDecos, id, dir),
-              }))
-            }
+              }));
+            }}
           />
         )}
         {state.step === 3 && <Step3 state={state} updateState={updateState} />}

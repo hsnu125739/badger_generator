@@ -145,6 +145,15 @@ export default function Step1({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const templateRowRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const parseSeqRef = useRef(0);
+
+  const clearColToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setColToast(null);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -161,6 +170,18 @@ export default function Step1({
     }, 2200);
   };
 
+  // 目錄重新載入或還原後，若目前選取的模板已不存在，自動回退至空白
+  useEffect(() => {
+    if (templatesLoading || selectedTemplate === 'blank') return;
+    if (selectedTemplate === 'saved') {
+      if (!hasExistingDesign) setSelectedTemplate('blank');
+      return;
+    }
+    if (!templates.some((t) => t.id === selectedTemplate)) {
+      setSelectedTemplate('blank');
+    }
+  }, [templates, templatesLoading, selectedTemplate, hasExistingDesign]);
+
   const excludedSet = useMemo(
     () => new Set(state.excludedColumns),
     [state.excludedColumns],
@@ -169,6 +190,17 @@ export default function Step1({
     () => state.columns.filter((col) => !excludedSet.has(col)),
     [state.columns, excludedSet],
   );
+  // 「繼續上次設計」縮圖預覽須排除停用欄位，避免顯示已停用個資
+  const previewRow = useMemo(() => {
+    const first = state.excelData[0];
+    if (!first) return null;
+    if (excludedSet.size === 0) return first;
+    const filtered: Record<string, string> = {};
+    for (const col of activeColumns) {
+      filtered[col] = first[col] ?? '';
+    }
+    return filtered;
+  }, [state.excelData, activeColumns, excludedSet]);
 
   const toggleColumn = (col: string) => {
     const isExcluded = excludedSet.has(col);
@@ -204,20 +236,15 @@ export default function Step1({
     templateRowRef.current?.scrollBy({ left: dir * 280, behavior: 'smooth' });
   };
 
-  const applySheetWithHeader = (
+  const commitParsedSheet = (
     rows: string[][],
     nextHeaderIdx: number | null,
     preserveSelection: boolean,
+    columns: string[],
+    excelData: Record<string, string>[],
   ) => {
     const prevHeaderIdx = headerRowIndex;
-    const { columns, excelData } = parseSheetRows(
-      rows,
-      nextHeaderIdx !== null,
-      nextHeaderIdx ?? 0,
-    );
-    if (nextHeaderIdx !== null && excelData.length === 0) {
-      setError('此工作表只有標題列，沒有有效資料列（若無標題列請取消勾選「包含標題列」）。');
-    }
+    const hasRows = excelData.length > 0;
 
     let nextSelected: number[];
     if (preserveSelection) {
@@ -237,26 +264,35 @@ export default function Step1({
       nextSelected = excelData.map((_, i) => i);
     }
 
+    setSheetRows(rows);
     setHeaderRowIndex(nextHeaderIdx);
     setHasHeader(nextHeaderIdx !== null);
     setSearchQuery('');
+    setError(
+      nextHeaderIdx !== null && !hasRows
+        ? '此工作表只有標題列，沒有有效資料列（若無標題列請取消勾選「包含標題列」）。'
+        : null,
+    );
     updateState({
-      columns,
+      // 無資料列時同步清空 columns，避免殘留欄位汙染「略過匯入」
+      columns: hasRows ? columns : [],
       excludedColumns: [],
       excelData,
       selectedRowIndices: nextSelected,
     });
   };
 
-  const applyParsedSheet = (
-    xlsx: typeof XLSXType,
-    wb: XLSXType.WorkBook,
-    sheetName: string,
-    headerFlag: boolean,
+  const applySheetWithHeader = (
+    rows: string[][],
+    nextHeaderIdx: number | null,
+    preserveSelection: boolean,
   ) => {
-    const rows = readWorkbookRawRows(xlsx, wb, sheetName);
-    setSheetRows(rows);
-    applySheetWithHeader(rows, headerFlag ? 0 : null, false);
+    const { columns, excelData } = parseSheetRows(
+      rows,
+      nextHeaderIdx !== null,
+      nextHeaderIdx ?? 0,
+    );
+    commitParsedSheet(rows, nextHeaderIdx, preserveSelection, columns, excelData);
   };
 
   const handleSetHeaderRow = (dataIdx: number) => {
@@ -266,22 +302,24 @@ export default function Step1({
       .filter((i) => i !== headerRowIndex);
     const targetSheetIdx = dataToSheetIdx[dataIdx];
     if (targetSheetIdx === undefined) return;
-    setError(null);
     applySheetWithHeader(sheetRows, targetSheetIdx, true);
     showColToast(`已將第 ${targetSheetIdx + 1} 列設為標題列（可自行取消勾選其他列）`);
   };
 
   const processFile = async (file: File) => {
+    const seq = ++parseSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const xlsx = xlsxRef.current ?? (await import('xlsx'));
+      if (seq !== parseSeqRef.current) return;
       xlsxRef.current = xlsx;
       const lowerName = file.name.toLowerCase();
       const buffer = await file.arrayBuffer();
+      if (seq !== parseSeqRef.current) return;
       let wb: XLSXType.WorkBook;
       if (lowerName.endsWith('.csv')) {
-        // CSV 支援 UTF-8 BOM 移除與 Big5 回退，並以 raw: true 讀取字串保留前導零與日期
+        // CSV 支援 UTF-16LE/BE、UTF-8 BOM 移除與 Big5 回退，並以 raw: true 保留前導零與日期
         const text = decodeCsvBuffer(buffer);
         wb = xlsx.read(text, { type: 'string', raw: true });
       } else {
@@ -292,15 +330,47 @@ export default function Step1({
         throw new Error('檔案中找不到任何工作表');
       }
 
-      const firstSheet = wb.SheetNames[0];
+      // 先完成工作表讀取與解析驗證，成功後才原子更新檔名、工作表與名單狀態
+      let targetSheet = wb.SheetNames[0];
+      let rows: string[][];
+      let autoSwitched = false;
+      try {
+        rows = readWorkbookRawRows(xlsx, wb, targetSheet);
+      } catch (firstErr) {
+        if (wb.SheetNames.length <= 1) throw firstErr;
+        let foundSheet: string | null = null;
+        let foundRows: string[][] | null = null;
+        for (const name of wb.SheetNames.slice(1)) {
+          try {
+            foundRows = readWorkbookRawRows(xlsx, wb, name);
+            foundSheet = name;
+            break;
+          } catch {
+            // 繼續搜尋下一個非空工作表
+          }
+        }
+        if (!foundSheet || !foundRows) throw firstErr;
+        targetSheet = foundSheet;
+        rows = foundRows;
+        autoSwitched = true;
+      }
+
+      const nextHeaderIdx = hasHeader ? 0 : null;
+      const { columns, excelData } = parseSheetRows(rows, nextHeaderIdx !== null, nextHeaderIdx ?? 0);
+
+      clearColToast();
       setFileName(file.name);
       setWorkbook(wb);
-      setSelectedSheet(firstSheet);
-      applyParsedSheet(xlsx, wb, firstSheet, hasHeader);
+      setSelectedSheet(targetSheet);
+      commitParsedSheet(rows, nextHeaderIdx, false, columns, excelData);
+      if (autoSwitched) {
+        showColToast(`工作表「${wb.SheetNames[0]}」為空，已自動切換至「${targetSheet}」`);
+      }
     } catch (err) {
+      if (seq !== parseSeqRef.current) return;
       setError(err instanceof Error ? err.message : '解析 Excel 檔案時發生錯誤');
     } finally {
-      setLoading(false);
+      if (seq === parseSeqRef.current) setLoading(false);
     }
   };
 
@@ -332,6 +402,9 @@ export default function Step1({
   };
 
   const handleClearData = () => {
+    parseSeqRef.current += 1;
+    clearColToast();
+    setLoading(false);
     setError(null);
     setFileName(null);
     setWorkbook(null);
@@ -348,6 +421,9 @@ export default function Step1({
   };
 
   const handleLoadSample = () => {
+    parseSeqRef.current += 1;
+    clearColToast();
+    setLoading(false);
     setError(null);
     setWorkbook(null);
     setSelectedSheet('');
@@ -357,16 +433,18 @@ export default function Step1({
       SAMPLE_COLUMNS,
       ...SAMPLE_ROWS.map((r) => SAMPLE_COLUMNS.map((c) => r[c] ?? '')),
     ];
-    setSheetRows(rows);
     applySheetWithHeader(rows, 0, false);
   };
 
   const handleSheetChange = (sheetName: string) => {
-    setSelectedSheet(sheetName);
     if (!workbook || !xlsxRef.current) return;
-    setError(null);
     try {
-      applyParsedSheet(xlsxRef.current, workbook, sheetName, hasHeader);
+      const rows = readWorkbookRawRows(xlsxRef.current, workbook, sheetName);
+      const nextHeaderIdx = hasHeader ? 0 : null;
+      const { columns, excelData } = parseSheetRows(rows, nextHeaderIdx !== null, nextHeaderIdx ?? 0);
+      clearColToast();
+      setSelectedSheet(sheetName);
+      commitParsedSheet(rows, nextHeaderIdx, false, columns, excelData);
     } catch (err) {
       setError(err instanceof Error ? err.message : '切換工作表時發生錯誤');
     }
@@ -496,33 +574,67 @@ export default function Step1({
             className="relative"
           >
             {!hasData ? (
-              <div
-                role="button"
-                tabIndex={0}
-                onClick={() => fileInputRef.current?.click()}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    fileInputRef.current?.click();
-                  }
-                }}
-                className={`h-[200px] sm:h-[224px] border-2 border-dashed rounded-xl px-6 flex flex-col items-center justify-center text-center transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-                  isDragging
-                    ? 'border-indigo-500 bg-indigo-50'
-                    : 'border-slate-300 hover:border-indigo-400 hover:bg-slate-50'
-                }`}
-              >
-                <UploadCloud
-                  className={`h-10 w-10 mb-2.5 transition-colors ${
-                    isDragging ? 'text-indigo-600' : 'text-slate-400'
+              <div className="space-y-2">
+                {workbook && workbook.SheetNames.length > 1 && (
+                  <div className="px-3 py-2 border border-slate-200 rounded-xl bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileSpreadsheet size={16} className="text-indigo-600 shrink-0" />
+                      <span className="text-xs font-semibold text-slate-900 truncate max-w-[180px] sm:max-w-[240px]">
+                        {fileName ?? '已匯入檔案'}
+                      </span>
+                      <select
+                        id="sheet-select"
+                        aria-label="選擇工作表"
+                        value={selectedSheet}
+                        onChange={(e) => handleSheetChange(e.target.value)}
+                        className="h-7 border border-slate-300 rounded-md px-2 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      >
+                        {workbook.SheetNames.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleClearData}
+                      title="清除檔案並重新上傳"
+                      aria-label="清除名單"
+                      className="w-7 h-7 rounded-md flex items-center justify-center text-red-600 bg-red-50 border border-red-200 hover:text-red-700 hover:bg-red-100 transition-colors cursor-pointer shrink-0"
+                    >
+                      <X size={16} strokeWidth={2.5} />
+                    </button>
+                  </div>
+                )}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => fileInputRef.current?.click()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                  className={`h-[200px] sm:h-[224px] border-2 border-dashed rounded-xl px-6 flex flex-col items-center justify-center text-center transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    isDragging
+                      ? 'border-indigo-500 bg-indigo-50'
+                      : 'border-slate-300 hover:border-indigo-400 hover:bg-slate-50'
                   }`}
-                />
-                <p className="text-base font-semibold text-slate-800">
-                  {loading ? '正在解析檔案…' : '點擊選擇或拖曳檔案至此'}
-                </p>
-                <p className="text-xs text-slate-500 mt-1">
-                  支援多工作表切換、UTF-8 BOM 與 Big5 編碼 CSV
-                </p>
+                >
+                  <UploadCloud
+                    className={`h-10 w-10 mb-2.5 transition-colors ${
+                      isDragging ? 'text-indigo-600' : 'text-slate-400'
+                    }`}
+                  />
+                  <p className="text-base font-semibold text-slate-800">
+                    {loading ? '正在解析檔案…' : '點擊選擇或拖曳檔案至此'}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    支援多工作表切換、UTF-8 BOM 與 Big5 編碼 CSV
+                  </p>
+                </div>
               </div>
             ) : (
               <div
@@ -841,7 +953,7 @@ export default function Step1({
                   >
                     <TemplateThumb
                       badgeConfig={state.badgeConfig}
-                      data={state.excelData[0] ?? null}
+                      data={previewRow}
                     />
                     <div className="min-w-0 w-full">
                       <div className="text-[11px] font-semibold text-slate-800 truncate">

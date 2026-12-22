@@ -38,18 +38,45 @@ function doGet() {
   });
 }
 
-function doPost(e) {
+function safeParseJson(text) {
   try {
+    return JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
+}
+
+function isTooLargeError(body) {
+  if (!body) return false;
+  if (Array.isArray(body.errors)) {
+    for (var i = 0; i < body.errors.length; i++) {
+      if (body.errors[i] && body.errors[i].code === 'too_large') return true;
+    }
+  }
+  return typeof body.message === 'string' && body.message.toLowerCase().indexOf('too large') !== -1;
+}
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  var locked = false;
+  try {
+    try {
+      lock.waitLock(15000);
+      locked = true;
+    } catch (lockErr) {
+      return jsonResponse({ ok: false, error: '目前有其他發布作業進行中，請稍後再試' });
+    }
+
     var token = PropertiesService.getScriptProperties().getProperty('GITHUB_TOKEN');
     if (!token) {
       return jsonResponse({ ok: false, error: 'GAS 尚未設定指令碼屬性 GITHUB_TOKEN' });
     }
     var raw = e && e.postData && e.postData.contents ? String(e.postData.contents) : '';
-    if (!raw || raw.length > MAX_PAYLOAD_BYTES) {
-      return jsonResponse({ ok: false, error: '內容為空或超過 2MB 大小上限' });
+    if (!raw) {
+      return jsonResponse({ ok: false, error: '內容為空' });
     }
 
-    var parsed = JSON.parse(raw);
+    var parsed = safeParseJson(raw);
     if (
       !parsed ||
       parsed.version !== 1 ||
@@ -69,6 +96,16 @@ function doPost(e) {
       null,
       2,
     );
+    var cleanBytes = Utilities.newBlob(cleanJson, 'application/json', 'catalog.json').getBytes();
+    if (cleanBytes.length > MAX_PAYLOAD_BYTES) {
+      return jsonResponse({
+        ok: false,
+        error:
+          '內容超過 2MB 大小上限（UTF-8 約 ' +
+          (cleanBytes.length / (1024 * 1024)).toFixed(2) +
+          ' MB）',
+      });
+    }
 
     var apiUrl =
       'https://api.github.com/repos/' +
@@ -83,21 +120,75 @@ function doPost(e) {
       'X-GitHub-Api-Version': '2022-11-28',
     };
 
-    // 讀取現有檔案 sha（若檔案尚未存在則直接建立）
+    // 讀取現有檔案 sha（僅 404 視為新檔；超過 1MB 觸發 403 too_large 時改由父目錄列舉取得 sha）
     var sha = null;
     var getRes = UrlFetchApp.fetch(apiUrl + '?ref=' + GITHUB_BRANCH, {
       method: 'get',
       headers: headers,
       muteHttpExceptions: true,
     });
-    if (getRes.getResponseCode() === 200) {
-      sha = JSON.parse(getRes.getContentText()).sha;
+    var getCode = getRes.getResponseCode();
+    var getBody = safeParseJson(getRes.getContentText());
+    if (getCode === 200) {
+      if (!getBody || !getBody.sha) {
+        return jsonResponse({ ok: false, error: '無法取得現有 catalog.json 的 sha（回應格式異常）' });
+      }
+      sha = getBody.sha;
+    } else if (getCode === 404) {
+      sha = null;
+    } else if (getCode === 403 && isTooLargeError(getBody)) {
+      var slashIdx = TARGET_PATH.lastIndexOf('/');
+      var parentDir = slashIdx >= 0 ? TARGET_PATH.slice(0, slashIdx) : '';
+      var dirUrl =
+        'https://api.github.com/repos/' +
+        GITHUB_OWNER +
+        '/' +
+        GITHUB_REPO +
+        '/contents' +
+        (parentDir ? '/' + parentDir : '') +
+        '?ref=' +
+        GITHUB_BRANCH;
+      var dirRes = UrlFetchApp.fetch(dirUrl, {
+        method: 'get',
+        headers: headers,
+        muteHttpExceptions: true,
+      });
+      var dirCode = dirRes.getResponseCode();
+      var dirBody = safeParseJson(dirRes.getContentText());
+      if (dirCode !== 200 || !Array.isArray(dirBody)) {
+        return jsonResponse({
+          ok: false,
+          error:
+            'GitHub 目錄列舉失敗 (' +
+            dirCode +
+            ')：' +
+            (dirBody && dirBody.message ? dirBody.message : '無法取得超過 1MB 檔案的 sha'),
+        });
+      }
+      for (var i = 0; i < dirBody.length; i++) {
+        if (dirBody[i] && dirBody[i].path === TARGET_PATH && dirBody[i].sha) {
+          sha = dirBody[i].sha;
+          break;
+        }
+      }
+      if (!sha) {
+        return jsonResponse({ ok: false, error: '父目錄中找不到 ' + TARGET_PATH + ' 的 sha' });
+      }
+    } else {
+      return jsonResponse({
+        ok: false,
+        error:
+          '讀取線上 catalog.json 失敗 (' +
+          getCode +
+          ')：' +
+          (getBody && getBody.message ? getBody.message : '伺服器回應非 JSON'),
+      });
     }
 
     var payload = {
       message: '透過管理模式更新 public/catalog.json',
       branch: GITHUB_BRANCH,
-      content: Utilities.base64Encode(Utilities.newBlob(cleanJson, 'application/json', 'catalog.json').getBytes()),
+      content: Utilities.base64Encode(cleanBytes),
     };
     if (sha) payload.sha = sha;
 
@@ -109,19 +200,31 @@ function doPost(e) {
       muteHttpExceptions: true,
     });
     var code = putRes.getResponseCode();
-    var body = JSON.parse(putRes.getContentText());
+    var body = safeParseJson(putRes.getContentText());
+    if (code === 409) {
+      return jsonResponse({
+        ok: false,
+        error: '發布衝突 (409)：線上 catalog.json 剛被其他變更更新，請先還原線上版確認後再發布。',
+      });
+    }
     if (code !== 200 && code !== 201) {
       return jsonResponse({
         ok: false,
-        error: 'GitHub API 失敗 (' + code + ')：' + (body.message || '未知錯誤'),
+        error:
+          'GitHub API 失敗 (' +
+          code +
+          ')：' +
+          (body && body.message ? body.message : '伺服器回應非 JSON 或未知錯誤'),
       });
     }
 
     return jsonResponse({
       ok: true,
-      commitUrl: body.commit && body.commit.html_url ? body.commit.html_url : '',
+      commitUrl: body && body.commit && body.commit.html_url ? body.commit.html_url : '',
     });
   } catch (err) {
     return jsonResponse({ ok: false, error: String(err && err.message ? err.message : err) });
+  } finally {
+    if (locked) lock.releaseLock();
   }
 }

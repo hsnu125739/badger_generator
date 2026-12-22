@@ -33,6 +33,8 @@ function PatternSlider({
   step = 1,
   unit = '',
   onChange,
+  onScrubStart,
+  onScrubEnd,
 }: {
   id: string;
   label: string;
@@ -42,6 +44,8 @@ function PatternSlider({
   step?: number;
   unit?: string;
   onChange: (val: number) => void;
+  onScrubStart?: () => void;
+  onScrubEnd?: () => void;
 }) {
   return (
     <div>
@@ -59,6 +63,10 @@ function PatternSlider({
         max={max}
         step={step}
         value={value}
+        onPointerDown={onScrubStart}
+        onPointerUp={onScrubEnd}
+        onPointerCancel={onScrubEnd}
+        onBlur={onScrubEnd}
         onChange={(e) => onChange(Number(e.target.value))}
         className="w-full accent-indigo-600"
       />
@@ -69,10 +77,21 @@ function PatternSlider({
 interface Props {
   pattern: BgPatternConfig;
   onChange: (patch: Partial<BgPatternConfig>, coalesceKey?: string) => void;
+  onScrubStart?: (key: string) => void;
+  onScrubEnd?: (key: string) => void;
 }
 
 /** 內建背景樣式的專屬參數控制面板（依 pattern.id 呈現對應選項） */
-export default function BgPatternControls({ pattern: pat, onChange }: Props) {
+export default function BgPatternControls({
+  pattern: pat,
+  onChange,
+  onScrubStart,
+  onScrubEnd,
+}: Props) {
+  const scrub = (key: string) => ({
+    onScrubStart: () => onScrubStart?.(key),
+    onScrubEnd: () => onScrubEnd?.(key),
+  });
   const segCls = (active: boolean) =>
     `py-1.5 text-xs rounded-md border cursor-pointer transition-colors ${
       active
@@ -112,6 +131,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
                 color={pat.color1}
                 allowTransparent
                 onChange={(c) => onChange({ color1: c }, 'color1')}
+                {...scrub('color1')}
               />
             </div>
             <div>
@@ -123,6 +143,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
                 color={pat.color2 ?? '#ffffff'}
                 allowTransparent
                 onChange={(c) => onChange({ color2: c }, 'color2')}
+                {...scrub('color2')}
               />
             </div>
           </div>
@@ -134,6 +155,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             max={BG_PATTERN_LIMITS.gradientMid[1]}
             unit="%"
             onChange={(v) => onChange({ gradientMid: v }, 'gradientMid')}
+            {...scrub('gradientMid')}
           />
         </>
       )}
@@ -164,6 +186,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
                 color={pat.color1}
                 allowTransparent
                 onChange={(c) => onChange({ color1: c }, 'color1')}
+                {...scrub('color1')}
               />
             </div>
             <div>
@@ -173,6 +196,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
                 color={pat.color2 ?? 'transparent'}
                 allowTransparent
                 onChange={(c) => onChange({ color2: c }, 'color2')}
+                {...scrub('color2')}
               />
             </div>
           </div>
@@ -184,6 +208,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             max={BG_PATTERN_LIMITS.glowSize[1]}
             unit="%"
             onChange={(v) => onChange({ glowSize: v }, 'glowSize')}
+            {...scrub('glowSize')}
           />
         </>
       )}
@@ -195,7 +220,9 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             <ColorPicker
               label="曲線主色"
               color={pat.color1}
+              hideAlpha
               onChange={(c) => onChange({ color1: c }, 'color1')}
+              {...scrub('color1')}
             />
           </div>
           <div>
@@ -222,6 +249,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             max={BG_PATTERN_LIMITS.widthPct[1]}
             unit="%"
             onChange={(v) => onChange({ widthPct: v }, 'widthPct')}
+            {...scrub('widthPct')}
           />
           <PatternSlider
             id="pat-curve-h"
@@ -231,6 +259,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             max={BG_PATTERN_LIMITS.heightPct[1]}
             unit="%"
             onChange={(v) => onChange({ heightPct: v }, 'heightPct')}
+            {...scrub('heightPct')}
           />
           <PatternSlider
             id="pat-curve-wash"
@@ -240,6 +269,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             max={BG_PATTERN_LIMITS.washOpacity[1]}
             unit="%"
             onChange={(v) => onChange({ washOpacity: v }, 'washOpacity')}
+            {...scrub('washOpacity')}
           />
         </>
       )}
@@ -252,7 +282,9 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
               <ColorPicker
                 label="左側主色"
                 color={pat.color1}
+                hideAlpha
                 onChange={(c) => onChange({ color1: c }, 'color1')}
+                {...scrub('color1')}
               />
             </div>
             <div>
@@ -269,7 +301,9 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
               <ColorPicker
                 label="右側對比色"
                 color={pat.color2 ?? defaultLowPolyContrast(pat.color1)}
+                hideAlpha
                 onChange={(c) => onChange({ color2: c }, 'color2')}
+                {...scrub('color2')}
               />
             </div>
           </div>
@@ -289,6 +323,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
                 'polyHoriz',
               )
             }
+            {...scrub('polyHoriz')}
           />
           <PatternSlider
             id="pat-poly-diag"
@@ -306,6 +341,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
                 'polyDiag',
               )
             }
+            {...scrub('polyDiag')}
           />
           <PatternSlider
             id="pat-poly-offset"
@@ -315,6 +351,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             max={BG_PATTERN_LIMITS.polyHorizOffset[1]}
             unit="%"
             onChange={(v) => onChange({ polyHorizOffset: v }, 'polyHorizOffset')}
+            {...scrub('polyHorizOffset')}
           />
           <PatternSlider
             id="pat-poly-rand"
@@ -324,6 +361,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             max={BG_PATTERN_LIMITS.polyRandom[1]}
             unit="%"
             onChange={(v) => onChange({ polyRandom: v }, 'polyRandom')}
+            {...scrub('polyRandom')}
           />
           <PatternSlider
             id="pat-poly-veil"
@@ -333,6 +371,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             max={BG_PATTERN_LIMITS.centerVeil[1]}
             unit="%"
             onChange={(v) => onChange({ centerVeil: v }, 'centerVeil')}
+            {...scrub('centerVeil')}
           />
         </>
       )}
@@ -352,6 +391,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
                 color={pat.color1}
                 allowTransparent
                 onChange={(c) => onChange({ color1: c }, 'color1')}
+                {...scrub('color1')}
               />
             </div>
             <div>
@@ -361,6 +401,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
                 color={pat.color2 ?? '#ffffff'}
                 allowTransparent
                 onChange={(c) => onChange({ color2: c }, 'color2')}
+                {...scrub('color2')}
               />
             </div>
           </div>
@@ -373,6 +414,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
               max={BG_PATTERN_LIMITS.angle[1]}
               unit="°"
               onChange={(v) => onChange({ angle: v }, 'angle')}
+              {...scrub('angle')}
             />
           )}
           <PatternSlider
@@ -387,6 +429,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             step={pat.id === 'stripes' ? 0.5 : 0.1}
             unit="px"
             onChange={(v) => onChange({ size: v }, 'size')}
+            {...scrub('size')}
           />
           <PatternSlider
             id="pat-spacing"
@@ -399,6 +442,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
             max={pat.id === 'dots' ? 64 : pat.id === 'diamond' ? 100 : 80}
             unit="px"
             onChange={(v) => onChange({ spacing: v }, 'spacing')}
+            {...scrub('spacing')}
           />
         </>
       )}
@@ -412,6 +456,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
               color={pat.color1}
               allowTransparent
               onChange={(c) => onChange({ color1: c }, 'color1')}
+              {...scrub('color1')}
             />
           </div>
           <div>
@@ -421,6 +466,7 @@ export default function BgPatternControls({ pattern: pat, onChange }: Props) {
               color={pat.color2 ?? 'transparent'}
               allowTransparent
               onChange={(c) => onChange({ color2: c }, 'color2')}
+              {...scrub('color2')}
             />
           </div>
         </div>
