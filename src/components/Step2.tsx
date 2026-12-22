@@ -16,7 +16,14 @@ import {
   Triangle,
   Waves,
 } from 'lucide-react';
-import type { AppState, BadgeConfig, BadgeElement, PrintConfig, ShapeKind } from '../types.ts';
+import type {
+  AppState,
+  BadgeConfig,
+  BadgeElement,
+  CatalogShapeDeco,
+  PrintConfig,
+  ShapeKind,
+} from '../types.ts';
 import type { UpdateStateFn } from '../App.tsx';
 import BadgeSurface from './BadgeSurface.tsx';
 import ElementContent from './ElementContent.tsx';
@@ -36,6 +43,14 @@ interface Props {
   updateState: UpdateStateFn;
   customFonts: FontOption[];
   onAddCustomFont: (font: FontOption) => void;
+  shapeDecos: CatalogShapeDeco[];
+  adminPreviewData?: Record<string, string> | null;
+  isAdminMode?: boolean;
+  onAdminPackDeco?: () => void;
+  onAdminEditDeco?: (deco: CatalogShapeDeco) => void;
+  onAdminRenameDeco?: (deco: CatalogShapeDeco) => void;
+  onAdminDeleteDeco?: (id: string) => void;
+  onAdminMoveDeco?: (id: string, dir: -1 | 1) => void;
 }
 
 const MAX_HISTORY = 50;
@@ -52,7 +67,20 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
-export default function Step2({ state, updateState, customFonts, onAddCustomFont }: Props) {
+export default function Step2({
+  state,
+  updateState,
+  customFonts,
+  onAddCustomFont,
+  shapeDecos,
+  adminPreviewData = null,
+  isAdminMode = false,
+  onAdminPackDeco,
+  onAdminEditDeco,
+  onAdminRenameDeco,
+  onAdminDeleteDeco,
+  onAdminMoveDeco,
+}: Props) {
   const { badgeConfig, printConfig, columns, excludedColumns, excelData, selectedRowIndices } =
     state;
   const activeColumns = useMemo(() => {
@@ -124,7 +152,7 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
   }, [excelData, selectedRowIndices]);
 
   const safePreviewIdx = previewRows.length > 0 ? Math.min(previewIdx, previewRows.length - 1) : 0;
-  const previewData = previewRows[safePreviewIdx] ?? null;
+  const previewData = previewRows[safePreviewIdx] ?? adminPreviewData ?? null;
 
   const badgePxWidth = badgeConfig.width * SCALE;
   const badgePxHeight = badgeConfig.height * SCALE;
@@ -822,6 +850,13 @@ export default function Step2({ state, updateState, customFonts, onAddCustomFont
         printConfig={printConfig}
         columns={activeColumns}
         previewData={previewData}
+        shapeDecos={shapeDecos}
+        isAdminMode={isAdminMode}
+        onAdminPackDeco={onAdminPackDeco}
+        onAdminEditDeco={onAdminEditDeco}
+        onAdminRenameDeco={onAdminRenameDeco}
+        onAdminDeleteDeco={onAdminDeleteDeco}
+        onAdminMoveDeco={onAdminMoveDeco}
         selectedElement={selectedElement}
         allFontOptions={allFontOptions}
         templateMsg={templateMsg}

@@ -29,6 +29,14 @@ import {
   createDefaultBgPattern,
 } from '../src/utils/bgPatterns.ts';
 import {
+  applyTemplateWithColumns,
+  buildDefaultCatalog,
+  instantiateShapeDeco,
+  packCanvasShapesAsDeco,
+  parseCatalogJson,
+  syncPreviewDataForConfig,
+} from '../src/utils/catalog.ts';
+import {
   SHAPE_DECO_PRESETS,
   STARTER_TEMPLATES,
   buildShapeDecoElements,
@@ -640,12 +648,22 @@ describe('presets and starter templates', () => {
           {
             id: 'd2',
             type: 'shape',
-            content: '未知裝飾',
+            content: '自訂裝飾',
             x: 0,
             y: 0,
             width: 40,
             height: 40,
-            decoId: 'nonexistent',
+            decoId: 'custom-deco-1',
+          },
+          {
+            id: 'd3',
+            type: 'shape',
+            content: '空白裝飾ID',
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 40,
+            decoId: '   ',
           },
         ],
       },
@@ -666,7 +684,8 @@ describe('presets and starter templates', () => {
       polySeed: 999999,
     });
     assert.equal(parsed.badgeConfig.elements[0].decoId, 'top-banner');
-    assert.equal(parsed.badgeConfig.elements[1].decoId, undefined);
+    assert.equal(parsed.badgeConfig.elements[1].decoId, 'custom-deco-1');
+    assert.equal(parsed.badgeConfig.elements[2].decoId, undefined);
 
     // 舊版無 bgPattern / decoId
     const legacy = parseTemplateJson({
@@ -756,5 +775,100 @@ describe('presets and starter templates', () => {
       .map((el) => el.content);
     assert.deepEqual(demoDataFields.sort(), ['單位', '姓名', '編號', '職稱']);
     assert.ok(demoCfg.elements.some((el) => el.type === 'text' && el.content === '2026 年度交流大會'));
+  });
+});
+
+describe('catalog management', () => {
+  it('buildDefaultCatalog 與 parseCatalogJson 可往返一致', () => {
+    const def = buildDefaultCatalog();
+    assert.equal(def.templates.length, 6);
+    assert.equal(def.shapeDecos.length, 6);
+    const parsed = parseCatalogJson(JSON.parse(JSON.stringify(def)));
+    assert.equal(parsed.templates.length, 6);
+    assert.equal(parsed.shapeDecos.length, 6);
+    assert.equal(parsed.templates[0].previewData['姓名'], '王小明');
+  });
+
+  it('applyTemplateWithColumns 智慧對應欄位並讓重複欄位維持同一對應', () => {
+    const def = buildDefaultCatalog();
+    const tent = def.templates.find((t) => t.id === 'tent-card')!;
+    const applied = applyTemplateWithColumns(tent, ['Full Name', 'Department']);
+    const dataCols = applied.elements.filter((el) => el.type === 'data').map((el) => el.content);
+    assert.deepEqual(
+      dataCols.filter((c) => c === 'Full Name').length,
+      2,
+    );
+    assert.deepEqual(
+      dataCols.filter((c) => c === 'Department').length,
+      2,
+    );
+  });
+
+  it('packCanvasShapesAsDeco 打包畫布上全部形狀並由 instantiateShapeDeco 等比例縮放', () => {
+    const cfg = {
+      ...INITIAL_BADGE_CONFIG,
+      width: 100,
+      height: 50,
+      elements: [
+        createBadgeElement({
+          type: 'text',
+          content: '文字不應被打包',
+          x: 10,
+          y: 10,
+          width: 80,
+          height: 20,
+          zIndex: 3,
+        }),
+        createBadgeElement({
+          type: 'shape',
+          content: '頂條',
+          shapeKind: 'rect',
+          x: 0,
+          y: 0,
+          width: 400,
+          height: 40,
+          zIndex: 1,
+          decoId: 'old-id',
+        }),
+        createBadgeElement({
+          type: 'shape',
+          content: '底波',
+          shapeKind: 'wave',
+          x: 0,
+          y: 160,
+          width: 400,
+          height: 40,
+          zIndex: 2,
+        }),
+      ],
+    };
+    const packed = packCanvasShapesAsDeco('combo-1', '雙重裝飾', cfg);
+    assert.equal(packed.elements.length, 2);
+    assert.equal(packed.elements[0].decoId, undefined);
+    assert.equal(packed.baseWidth, 100);
+    assert.equal(packed.baseHeight, 50);
+
+    // 套用到 50x100 名牌 → X 縮半、Y 加倍
+    const inst = instantiateShapeDeco(packed, 50, 100);
+    assert.equal(inst.length, 2);
+    assert.equal(inst[0].decoId, 'combo-1');
+    assert.equal(inst[0].width, 200);
+    assert.equal(inst[0].height, 80);
+    assert.equal(inst[1].y, 320);
+
+    // 無形狀時應拋錯
+    assert.throws(() => packCanvasShapesAsDeco('empty', '空', INITIAL_BADGE_CONFIG), /沒有任何形狀/);
+  });
+
+  it('syncPreviewDataForConfig 保留既有示範值並補齊新增資料欄', () => {
+    const cfg = {
+      ...INITIAL_BADGE_CONFIG,
+      elements: [
+        createBadgeElement({ type: 'data', content: '姓名', x: 0, y: 0, width: 100, height: 30 }),
+        createBadgeElement({ type: 'data', content: '桌號', x: 0, y: 40, width: 100, height: 30 }),
+      ],
+    };
+    const synced = syncPreviewDataForConfig(cfg, { 姓名: '自訂示範名', 已刪除欄: 'x' });
+    assert.deepEqual(synced, { 姓名: '自訂示範名', 桌號: '桌號' });
   });
 });

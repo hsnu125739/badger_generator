@@ -3,14 +3,47 @@ import { Check, IdCard } from 'lucide-react';
 import Step1 from './components/Step1.tsx';
 import Step2 from './components/Step2.tsx';
 import Step3 from './components/Step3.tsx';
-import type { AppState, BadgeConfig, PrintConfig } from './types.ts';
+import AdminBar, { type AdminEditTarget } from './components/AdminBar.tsx';
+import type {
+  AppState,
+  BadgeConfig,
+  CatalogData,
+  CatalogShapeDeco,
+  CatalogTemplate,
+  PrintConfig,
+} from './types.ts';
 import {
   INITIAL_BADGE_CONFIG,
   INITIAL_PRINT_CONFIG,
+  createId,
+  normalizeZOrder,
   parseTemplateJson,
   serializeTemplateJson,
 } from './utils/badge.ts';
+import {
+  buildDefaultCatalog,
+  clearCatalogDraft,
+  fetchRemoteCatalog,
+  loadCatalogDraft,
+  packCanvasShapesAsDeco,
+  saveCatalogDraft,
+  syncPreviewDataForConfig,
+} from './utils/catalog.ts';
 import { ensureFontsLoaded, type FontOption } from './utils/fonts.ts';
+
+function readIsAdminParam(): boolean {
+  return new URLSearchParams(window.location.search).get('edit') === 'true';
+}
+
+function moveItem<T extends { id: string }>(items: T[], id: string, dir: -1 | 1): T[] {
+  const idx = items.findIndex((item) => item.id === id);
+  const nextIdx = idx + dir;
+  if (idx === -1 || nextIdx < 0 || nextIdx >= items.length) return items;
+  const copy = [...items];
+  const [target] = copy.splice(idx, 1);
+  copy.splice(nextIdx, 0, target);
+  return copy;
+}
 
 const STORAGE_KEY = 'badge-generator-template-v1';
 
@@ -55,6 +88,17 @@ export default function App() {
     initial.loadFailed ? '偵測到本機暫存資料損毀，已改用空白版型（重新編輯後會覆寫暫存）。' : null,
   );
   const [customFonts, setCustomFonts] = useState<FontOption[]>([]);
+  const [isAdminMode, setIsAdminMode] = useState(readIsAdminParam);
+  const [catalog, setCatalog] = useState<CatalogData>(() => {
+    if (readIsAdminParam()) {
+      return loadCatalogDraft() ?? buildDefaultCatalog();
+    }
+    return buildDefaultCatalog();
+  });
+  const [catalogDirty, setCatalogDirty] = useState(() =>
+    readIsAdminParam() ? loadCatalogDraft() !== null : false,
+  );
+  const [editingTarget, setEditingTarget] = useState<AdminEditTarget>(null);
   const [state, setState] = useState<AppState>({
     step: 1,
     excelData: [],
@@ -71,6 +115,156 @@ export default function App() {
       return { ...prev, ...patch };
     });
   }, []);
+
+  // 啟動時非同步載入正式 catalog.json（管理模式若已有本機未發布草稿則保留草稿）
+  useEffect(() => {
+    let active = true;
+    if (isAdminMode && loadCatalogDraft() !== null) return;
+    void fetchRemoteCatalog(isAdminMode).then((loaded) => {
+      if (active) setCatalog(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAdminMode]);
+
+  const commitCatalog = useCallback((updater: (prev: CatalogData) => CatalogData) => {
+    setCatalog((prev) => {
+      const next = updater(prev);
+      try {
+        saveCatalogDraft(next);
+      } catch {
+        setStorageWarning('目錄草稿過大，無法暫存至瀏覽器，請盡快點「儲存發布」或「匯出」備份。');
+      }
+      return next;
+    });
+    setCatalogDirty(true);
+  }, []);
+
+  const handleAdminNewTemplate = () => {
+    updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: 2 });
+    setEditingTarget({
+      kind: 'template',
+      id: null,
+      label: `新模板 ${catalog.templates.length + 1}`,
+      previewData: {},
+    });
+  };
+
+  const handleAdminEditTemplate = (tpl: CatalogTemplate) => {
+    updateState({
+      badgeConfig: {
+        ...tpl.badgeConfig,
+        ...(tpl.badgeConfig.bgPattern ? { bgPattern: { ...tpl.badgeConfig.bgPattern } } : {}),
+        elements: tpl.badgeConfig.elements.map((el) => ({ ...el })),
+      },
+      step: 2,
+    });
+    setEditingTarget({
+      kind: 'template',
+      id: tpl.id,
+      label: tpl.label,
+      previewData: { ...tpl.previewData },
+    });
+  };
+
+  const handleStartSaveCurrentAsTemplate = () => {
+    setEditingTarget({
+      kind: 'template',
+      id: null,
+      label: `自訂模板 ${catalog.templates.length + 1}`,
+      previewData: syncPreviewDataForConfig(state.badgeConfig),
+    });
+  };
+
+  const handleAdminPackDeco = () => {
+    const label = window.prompt('請輸入新形狀裝飾的名稱：', `裝飾 ${catalog.shapeDecos.length + 1}`);
+    if (label === null) return;
+    try {
+      const packed = packCanvasShapesAsDeco(createId(), label, state.badgeConfig);
+      commitCatalog((prev) => ({ ...prev, shapeDecos: [...prev.shapeDecos, packed] }));
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : '打包形狀裝飾失敗');
+    }
+  };
+
+  const handleAdminEditDeco = (deco: CatalogShapeDeco) => {
+    updateState({
+      badgeConfig: {
+        ...INITIAL_BADGE_CONFIG,
+        width: deco.baseWidth,
+        height: deco.baseHeight,
+        elements: normalizeZOrder(deco.elements.map((el) => ({ ...el, id: createId() }))),
+      },
+      step: 2,
+    });
+    setEditingTarget({ kind: 'deco', id: deco.id, label: deco.label });
+  };
+
+  const handleAdminRenameDeco = (deco: CatalogShapeDeco) => {
+    const next = window.prompt('請輸入新的裝飾名稱：', deco.label);
+    if (next === null || !next.trim()) return;
+    const trimmed = next.trim();
+    commitCatalog((prev) => ({
+      ...prev,
+      shapeDecos: prev.shapeDecos.map((d) => (d.id === deco.id ? { ...d, label: trimmed } : d)),
+    }));
+  };
+
+  const handleSaveEditingTarget = () => {
+    if (!editingTarget) return;
+    if (editingTarget.kind === 'template') {
+      const label = editingTarget.label.trim() || '未命名模板';
+      const syncedPreview = syncPreviewDataForConfig(state.badgeConfig, editingTarget.previewData);
+      const nextTpl: CatalogTemplate = {
+        id: editingTarget.id ?? createId(),
+        label,
+        badgeConfig: {
+          ...state.badgeConfig,
+          ...(state.badgeConfig.bgPattern ? { bgPattern: { ...state.badgeConfig.bgPattern } } : {}),
+          elements: normalizeZOrder(state.badgeConfig.elements.map((el) => ({ ...el }))),
+        },
+        previewData: syncedPreview,
+      };
+      commitCatalog((prev) => {
+        const exists = prev.templates.some((t) => t.id === nextTpl.id);
+        return {
+          ...prev,
+          templates: exists
+            ? prev.templates.map((t) => (t.id === nextTpl.id ? nextTpl : t))
+            : [...prev.templates, nextTpl],
+        };
+      });
+      setEditingTarget({
+        kind: 'template',
+        id: nextTpl.id,
+        label: nextTpl.label,
+        previewData: syncedPreview,
+      });
+      return;
+    }
+
+    // deco
+    try {
+      const packed = packCanvasShapesAsDeco(editingTarget.id, editingTarget.label, state.badgeConfig);
+      commitCatalog((prev) => ({
+        ...prev,
+        shapeDecos: prev.shapeDecos.map((d) => (d.id === packed.id ? packed : d)),
+      }));
+      setEditingTarget({ kind: 'deco', id: packed.id, label: packed.label });
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : '更新形狀裝飾失敗');
+    }
+  };
+
+  const handleExitAdmin = () => {
+    if (catalogDirty && !window.confirm('尚有未發布的管理草稿，確定要退出管理模式嗎？')) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('edit');
+    window.history.replaceState(window.history.state, '', url.toString());
+    setEditingTarget(null);
+    setIsAdminMode(false);
+  };
 
   // 僅自動暫存版型與輸出設定（不暫存個人名單資料以保護隱私；若原暫存損毀則略過首次寫入）
   useEffect(() => {
@@ -135,7 +329,7 @@ export default function App() {
   }, [state.step]);
 
   // 已有未暫存名單或正在編輯／預覽時，關閉或重整分頁前跳出瀏覽器原生警告
-  const shouldWarnLeave = state.excelData.length > 0 || state.step > 1;
+  const shouldWarnLeave = state.excelData.length > 0 || state.step > 1 || catalogDirty;
   useEffect(() => {
     if (!shouldWarnLeave) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -203,6 +397,36 @@ export default function App() {
         </nav>
       </header>
 
+      {isAdminMode && (
+        <AdminBar
+          step={state.step}
+          badgeConfig={state.badgeConfig}
+          catalog={catalog}
+          dirty={catalogDirty}
+          editingTarget={editingTarget}
+          onChangeEditingTarget={setEditingTarget}
+          onSaveEditingTarget={handleSaveEditingTarget}
+          onStartSaveCurrentAsTemplate={handleStartSaveCurrentAsTemplate}
+          onRestoreRemote={async () => {
+            clearCatalogDraft();
+            const remote = await fetchRemoteCatalog(true);
+            setCatalog(remote);
+            setCatalogDirty(false);
+            setEditingTarget(null);
+          }}
+          onRestoreBuiltin={() => {
+            const def = buildDefaultCatalog();
+            commitCatalog(() => def);
+            setEditingTarget(null);
+          }}
+          onPublished={() => {
+            clearCatalogDraft();
+            setCatalogDirty(false);
+          }}
+          onExitAdmin={handleExitAdmin}
+        />
+      )}
+
       {storageWarning && (
         <div
           role="alert"
@@ -220,7 +444,29 @@ export default function App() {
       )}
 
       <main className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
-        {state.step === 1 && <Step1 state={state} updateState={updateState} />}
+        {state.step === 1 && (
+          <Step1
+            state={state}
+            updateState={updateState}
+            templates={catalog.templates}
+            isAdminMode={isAdminMode}
+            onAdminNewTemplate={handleAdminNewTemplate}
+            onAdminEditTemplate={handleAdminEditTemplate}
+            onAdminDeleteTemplate={(id) =>
+              commitCatalog((prev) => ({
+                ...prev,
+                templates: prev.templates.filter((t) => t.id !== id),
+              }))
+            }
+            onAdminMoveTemplate={(id, dir) =>
+              commitCatalog((prev) => ({
+                ...prev,
+                templates: moveItem(prev.templates, id, dir),
+              }))
+            }
+            onClearEditingTarget={() => setEditingTarget(null)}
+          />
+        )}
         {state.step === 2 && (
           <Step2
             state={state}
@@ -230,6 +476,28 @@ export default function App() {
               setCustomFonts((prev) =>
                 prev.some((f) => f.value === font.value) ? prev : [...prev, font],
               )
+            }
+            shapeDecos={catalog.shapeDecos}
+            adminPreviewData={
+              editingTarget?.kind === 'template'
+                ? syncPreviewDataForConfig(state.badgeConfig, editingTarget.previewData)
+                : null
+            }
+            isAdminMode={isAdminMode}
+            onAdminPackDeco={handleAdminPackDeco}
+            onAdminEditDeco={handleAdminEditDeco}
+            onAdminRenameDeco={handleAdminRenameDeco}
+            onAdminDeleteDeco={(id) =>
+              commitCatalog((prev) => ({
+                ...prev,
+                shapeDecos: prev.shapeDecos.filter((d) => d.id !== id),
+              }))
+            }
+            onAdminMoveDeco={(id, dir) =>
+              commitCatalog((prev) => ({
+                ...prev,
+                shapeDecos: moveItem(prev.shapeDecos, id, dir),
+              }))
             }
           />
         )}

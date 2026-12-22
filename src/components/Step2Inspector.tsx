@@ -26,16 +26,23 @@ import {
   Check,
   Database,
   Type,
+  Plus,
+  Pencil,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type {
   BadgeConfig,
   BadgeElement,
   BgPatternConfig,
+  CatalogShapeDeco,
   PrintConfig,
+  ShapeDecoId,
   ShapeKind,
   StrokeStyle,
   TextOverflowMode,
 } from '../types.ts';
+import BadgeSurface from './BadgeSurface.tsx';
 import NumberInput from './NumberInput.tsx';
 import ColorPicker from './ColorPicker.tsx';
 import BgPatternControls from './BgPatternControls.tsx';
@@ -59,12 +66,37 @@ import {
   isAspectPattern,
   type BgTexturePreset,
 } from '../utils/bgPatterns.ts';
-import {
-  SHAPE_DECO_PRESETS,
-  buildShapeDecoElements,
-  buildShapeDecoThumbUri,
-  type ShapeDecoId,
-} from '../utils/presets.ts';
+import { instantiateShapeDeco } from '../utils/catalog.ts';
+
+function ShapeDecoThumb({ deco }: { deco: CatalogShapeDeco }) {
+  const thumbConfig: BadgeConfig = {
+    ...INITIAL_BADGE_CONFIG,
+    width: deco.baseWidth,
+    height: deco.baseHeight,
+    elements: deco.elements,
+  };
+  const fullW = deco.baseWidth * SCALE;
+  const fullH = deco.baseHeight * SCALE;
+  const scale = Math.min(72 / fullW, 32 / fullH);
+  return (
+    <div className="w-full h-full flex items-center justify-center bg-white">
+      <div
+        className="overflow-hidden"
+        style={{ width: `${fullW * scale}px`, height: `${fullH * scale}px` }}
+      >
+        <div
+          style={{
+            transform: `scale(${scale})`,
+            transformOrigin: 'top left',
+            pointerEvents: 'none',
+          }}
+        >
+          <BadgeSurface badgeConfig={thumbConfig} data={null} />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export type TemplateMsg = { type: 'ok' | 'err'; text: string } | null;
 
@@ -101,6 +133,13 @@ interface Props {
   printConfig: PrintConfig;
   columns: string[];
   previewData: Record<string, string> | null;
+  shapeDecos: CatalogShapeDeco[];
+  isAdminMode?: boolean;
+  onAdminPackDeco?: () => void;
+  onAdminEditDeco?: (deco: CatalogShapeDeco) => void;
+  onAdminRenameDeco?: (deco: CatalogShapeDeco) => void;
+  onAdminDeleteDeco?: (id: string) => void;
+  onAdminMoveDeco?: (id: string, dir: -1 | 1) => void;
   selectedElement: BadgeElement | undefined;
   allFontOptions: FontOption[];
   templateMsg: TemplateMsg;
@@ -123,6 +162,13 @@ export default function Step2Inspector({
   printConfig,
   columns,
   previewData,
+  shapeDecos,
+  isAdminMode = false,
+  onAdminPackDeco,
+  onAdminEditDeco,
+  onAdminRenameDeco,
+  onAdminDeleteDeco,
+  onAdminMoveDeco,
   selectedElement,
   allFontOptions,
   templateMsg,
@@ -157,15 +203,9 @@ export default function Step2Inspector({
     [],
   );
 
-  const decoThumbs = useMemo(
-    () =>
-      Object.fromEntries(
-        SHAPE_DECO_PRESETS.map((deco) => [
-          deco.id,
-          buildShapeDecoThumbUri(deco.id, DEFAULT_THEME_COLOR),
-        ]),
-      ),
-    [],
+  const shapeCount = useMemo(
+    () => badgeConfig.elements.filter((el) => el.type === 'shape').length,
+    [badgeConfig.elements],
   );
 
   const activeDecoIds = useMemo(() => {
@@ -244,22 +284,17 @@ export default function Step2Inspector({
     }
   };
 
-  const handleToggleShapeDeco = (id: ShapeDecoId) => {
+  const handleToggleShapeDeco = (deco: CatalogShapeDeco) => {
     lastPatternEditRef.current = null;
-    const isActive = activeDecoIds.has(id);
+    const isActive = activeDecoIds.has(deco.id);
     if (isActive) {
       onCommitBadgeConfig((prev) => ({
         ...prev,
-        elements: normalizeZOrder(prev.elements.filter((el) => el.decoId !== id)),
+        elements: normalizeZOrder(prev.elements.filter((el) => el.decoId !== deco.id)),
       }));
       return;
     }
-    const created = buildShapeDecoElements(
-      id,
-      badgeConfig.width,
-      badgeConfig.height,
-      DEFAULT_THEME_COLOR,
-    );
+    const created = instantiateShapeDeco(deco, badgeConfig.width, badgeConfig.height);
     onCommitBadgeConfig((prev) => ({
       ...prev,
       elements: normalizeZOrder([
@@ -718,7 +753,7 @@ export default function Step2Inspector({
               {/* 獨立形狀裝飾庫（可多選切換） */}
               <details
                 className="rounded-lg border border-slate-200 bg-slate-50/70"
-                open={activeDecoIds.size > 0 || badgeConfig.elements.length === 0}
+                open={isAdminMode || activeDecoIds.size > 0 || badgeConfig.elements.length === 0}
               >
                 <summary className="px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none flex items-center justify-between">
                   <span>形狀裝飾庫（可多選）</span>
@@ -728,51 +763,128 @@ export default function Step2Inspector({
                     </span>
                   )}
                 </summary>
-                <div className="px-3 pb-3 pt-2 border-t border-slate-200/70">
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {SHAPE_DECO_PRESETS.map((deco) => {
-                      const active = activeDecoIds.has(deco.id);
-                      return (
-                        <button
-                          key={deco.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => handleToggleShapeDeco(deco.id)}
-                          title={active ? `取消「${deco.label}」` : `加入「${deco.label}」`}
-                          className="group flex flex-col items-center gap-1 cursor-pointer"
-                        >
-                          <span
-                            className={`relative w-full h-9 rounded-md border bg-white overflow-hidden block transition-colors ${
-                              active
-                                ? 'border-indigo-600 ring-2 ring-indigo-500/40'
-                                : 'border-slate-200 group-hover:border-indigo-400'
-                            }`}
-                          >
-                            <img
-                              src={decoThumbs[deco.id]}
-                              alt=""
-                              className="w-full h-full object-fill"
-                            />
-                            {active && (
+                <div className="px-3 pb-3 pt-2 border-t border-slate-200/70 space-y-2">
+                  {isAdminMode && (
+                    <button
+                      type="button"
+                      disabled={shapeCount === 0}
+                      onClick={() => onAdminPackDeco?.()}
+                      className={`w-full py-1.5 px-2 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 border transition-colors ${
+                        shapeCount === 0
+                          ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                          : 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 cursor-pointer'
+                      }`}
+                    >
+                      <Plus size={12} />
+                      <span>
+                        {shapeCount > 0
+                          ? `打包畫布全部形狀（${shapeCount} 個）為新裝飾`
+                          : '先在畫布加入形狀即可打包為裝飾'}
+                      </span>
+                    </button>
+                  )}
+
+                  {shapeDecos.length === 0 ? (
+                    <p className="text-[11px] text-slate-400 text-center py-2">目前沒有形狀裝飾</p>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {shapeDecos.map((deco, idx) => {
+                        const active = activeDecoIds.has(deco.id);
+                        return (
+                          <div key={deco.id} className="flex flex-col items-center gap-1">
+                            <button
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => handleToggleShapeDeco(deco)}
+                              title={active ? `取消「${deco.label}」` : `加入「${deco.label}」`}
+                              className="group flex flex-col items-center gap-1 cursor-pointer w-full"
+                            >
                               <span
-                                aria-hidden="true"
-                                className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center shadow-sm"
+                                className={`relative w-full h-9 rounded-md border bg-white overflow-hidden block transition-colors ${
+                                  active
+                                    ? 'border-indigo-600 ring-2 ring-indigo-500/40'
+                                    : 'border-slate-200 group-hover:border-indigo-400'
+                                }`}
                               >
-                                <Check size={10} strokeWidth={3} />
+                                <ShapeDecoThumb deco={deco} />
+                                {active && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center shadow-sm"
+                                  >
+                                    <Check size={10} strokeWidth={3} />
+                                  </span>
+                                )}
                               </span>
+                              <span
+                                className={`text-[10px] leading-tight truncate w-full text-center ${
+                                  active ? 'text-indigo-700 font-semibold' : 'text-slate-600'
+                                }`}
+                              >
+                                {deco.label}
+                              </span>
+                            </button>
+
+                            {isAdminMode && (
+                              <div className="flex items-center justify-center gap-0.5 bg-amber-50 border border-amber-200 rounded px-0.5 py-0.5 w-full">
+                                <button
+                                  type="button"
+                                  onClick={() => onAdminEditDeco?.(deco)}
+                                  title={`載入畫布編輯「${deco.label}」`}
+                                  aria-label={`編輯裝飾「${deco.label}」`}
+                                  className="p-0.5 text-amber-800 hover:bg-amber-200/70 rounded cursor-pointer"
+                                >
+                                  <Pencil size={10} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onAdminRenameDeco?.(deco)}
+                                  title={`更名「${deco.label}」`}
+                                  aria-label={`更名裝飾「${deco.label}」`}
+                                  className="px-0.5 text-[9px] font-bold text-amber-800 hover:bg-amber-200/70 rounded cursor-pointer"
+                                >
+                                  名
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => onAdminMoveDeco?.(deco.id, -1)}
+                                  title="往前移動"
+                                  aria-label={`前移裝飾「${deco.label}」`}
+                                  className="p-0.5 text-amber-800 hover:bg-amber-200/70 rounded disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                >
+                                  <ChevronLeft size={10} />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === shapeDecos.length - 1}
+                                  onClick={() => onAdminMoveDeco?.(deco.id, 1)}
+                                  title="往後移動"
+                                  aria-label={`後移裝飾「${deco.label}」`}
+                                  className="p-0.5 text-amber-800 hover:bg-amber-200/70 rounded disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                >
+                                  <ChevronRight size={10} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (window.confirm(`確定要刪除形狀裝飾「${deco.label}」嗎？`)) {
+                                      onAdminDeleteDeco?.(deco.id);
+                                    }
+                                  }}
+                                  title={`刪除「${deco.label}」`}
+                                  aria-label={`刪除裝飾「${deco.label}」`}
+                                  className="p-0.5 text-rose-600 hover:bg-rose-100 rounded cursor-pointer"
+                                >
+                                  <Trash2 size={10} />
+                                </button>
+                              </div>
                             )}
-                          </span>
-                          <span
-                            className={`text-[10px] leading-tight truncate w-full text-center ${
-                              active ? 'text-indigo-700 font-semibold' : 'text-slate-600'
-                            }`}
-                          >
-                            {deco.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </details>
             </div>

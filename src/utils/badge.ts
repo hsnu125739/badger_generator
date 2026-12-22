@@ -688,14 +688,6 @@ const VALID_ALIGNS = new Set<string>(['left', 'center', 'right', 'justify']);
 const VALID_OVERFLOWS = new Set<string>(['visible', 'hidden', 'shrink', 'wrap']);
 const VALID_SHAPES = new Set<string>(['line', 'rect', 'ellipse', 'triangle', 'wave']);
 const VALID_STROKE_STYLES = new Set<string>(['solid', 'dashed', 'dotted']);
-const VALID_SHAPE_DECO_IDS = new Set<string>([
-  'top-banner',
-  'left-stripe',
-  'bottom-wave',
-  'inner-frame',
-  'corner-arc',
-  'diag-ribbon',
-]);
 
 /** 在匯入邊界驗證範本 JSON，失敗時拋出明確錯誤訊息 */
 export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
@@ -781,8 +773,8 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
         : undefined,
       waveFill: typeof el.waveFill === 'boolean' ? el.waveFill : undefined,
       decoId:
-        typeof el.decoId === 'string' && VALID_SHAPE_DECO_IDS.has(el.decoId)
-          ? (el.decoId as ShapeDecoId)
+        typeof el.decoId === 'string' && el.decoId.trim() !== ''
+          ? (el.decoId.trim() as ShapeDecoId)
           : undefined,
     };
   });

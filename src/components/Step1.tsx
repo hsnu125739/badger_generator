@@ -15,26 +15,30 @@ import {
   Heading,
   ChevronLeft,
   ChevronRight,
+  Plus,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
-import type { AppState, BadgeConfig } from '../types.ts';
+import type { AppState, BadgeConfig, CatalogTemplate } from '../types.ts';
 import type { UpdateStateFn } from '../App.tsx';
 import BadgeSurface from './BadgeSurface.tsx';
 import { INITIAL_BADGE_CONFIG, SCALE, decodeCsvBuffer, parseSheetRows } from '../utils/badge.ts';
-import {
-  STARTER_PREVIEW_DATA,
-  STARTER_TEMPLATES,
-  buildStarterTemplate,
-  type StarterTemplateId,
-} from '../utils/presets.ts';
+import { applyTemplateWithColumns } from '../utils/catalog.ts';
 
 interface Props {
   state: AppState;
   updateState: UpdateStateFn;
+  templates: CatalogTemplate[];
+  isAdminMode?: boolean;
+  onAdminNewTemplate?: () => void;
+  onAdminEditTemplate?: (tpl: CatalogTemplate) => void;
+  onAdminDeleteTemplate?: (id: string) => void;
+  onAdminMoveTemplate?: (id: string, dir: -1 | 1) => void;
+  onClearEditingTarget?: () => void;
 }
 
-type TemplateSelection = 'saved' | 'blank' | StarterTemplateId;
+type TemplateSelection = 'saved' | 'blank' | string;
 
-const DEFAULT_TEMPLATE_COLOR = '#4f46e5';
 const PREVIEW_LIMIT = 200;
 
 const SAMPLE_COLUMNS = ['姓名', '單位', '職稱', '編號'];
@@ -105,7 +109,17 @@ function readWorkbookRawRows(
   return nonEmpty;
 }
 
-export default function Step1({ state, updateState }: Props) {
+export default function Step1({
+  state,
+  updateState,
+  templates,
+  isAdminMode = false,
+  onAdminNewTemplate,
+  onAdminEditTemplate,
+  onAdminDeleteTemplate,
+  onAdminMoveTemplate,
+  onClearEditingTarget,
+}: Props) {
   const hasExistingDesign =
     state.badgeConfig.elements.length > 0 || state.badgeConfig.backgroundImage !== null;
   const [hasHeader, setHasHeader] = useState(true);
@@ -165,15 +179,6 @@ export default function Step1({ state, updateState }: Props) {
   };
 
   const hasData = state.excelData.length > 0;
-
-  const templatePreviews = useMemo(
-    () =>
-      STARTER_TEMPLATES.map((meta) => ({
-        meta,
-        config: buildStarterTemplate(meta.id, [], DEFAULT_TEMPLATE_COLOR),
-      })),
-    [],
-  );
 
   const syncScrollState = useCallback(() => {
     const el = templateRowRef.current;
@@ -434,17 +439,19 @@ export default function Step1({ state, updateState }: Props) {
   }, [state.badgeConfig.elements, state.columns.length, activeColumns]);
 
   const handleProceed = () => {
+    onClearEditingTarget?.();
     if (selectedTemplate === 'saved') {
       updateState({ step: 2 });
     } else if (selectedTemplate === 'blank') {
       updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: 2 });
     } else {
+      const tpl = templates.find((t) => t.id === selectedTemplate);
+      if (!tpl) {
+        updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: 2 });
+        return;
+      }
       updateState({
-        badgeConfig: buildStarterTemplate(
-          selectedTemplate,
-          activeColumns,
-          DEFAULT_TEMPLATE_COLOR,
-        ),
+        badgeConfig: applyTemplateWithColumns(tpl, activeColumns),
         step: 2,
       });
     }
@@ -863,26 +870,86 @@ export default function Step1({ state, updateState }: Props) {
                   </div>
                 </button>
 
-                {templatePreviews.map(({ meta, config }) => (
-                  <button
-                    key={meta.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selectedTemplate === meta.id}
-                    onClick={() => setSelectedTemplate(meta.id)}
-                    className={cardBase(selectedTemplate === meta.id)}
-                  >
-                    <TemplateThumb badgeConfig={config} data={STARTER_PREVIEW_DATA[meta.id]} />
-                    <div className="min-w-0 w-full">
-                      <div className="text-[11px] font-semibold text-slate-800 truncate">
-                        {meta.label}
+                {templates.map((tpl, idx) => (
+                  <div key={tpl.id} className="relative shrink-0 flex flex-col">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={selectedTemplate === tpl.id}
+                      onClick={() => setSelectedTemplate(tpl.id)}
+                      className={cardBase(selectedTemplate === tpl.id)}
+                    >
+                      <TemplateThumb badgeConfig={tpl.badgeConfig} data={tpl.previewData} />
+                      <div className="min-w-0 w-full">
+                        <div className="text-[11px] font-semibold text-slate-800 truncate">
+                          {tpl.label}
+                        </div>
+                        <div className="text-[10px] text-slate-400 tabular-nums">
+                          {tpl.badgeConfig.width}×{tpl.badgeConfig.height} mm
+                        </div>
                       </div>
-                      <div className="text-[10px] text-slate-400 tabular-nums">
-                        {meta.sizeLabel}
+                    </button>
+
+                    {isAdminMode && (
+                      <div className="mt-1 flex items-center justify-center gap-0.5 bg-amber-50 border border-amber-200 rounded-lg px-1 py-0.5">
+                        <button
+                          type="button"
+                          onClick={() => onAdminEditTemplate?.(tpl)}
+                          title={`編輯模板「${tpl.label}」`}
+                          aria-label={`編輯模板「${tpl.label}」`}
+                          className="p-1 rounded text-amber-800 hover:bg-amber-200/70 cursor-pointer"
+                        >
+                          <Pencil size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => onAdminMoveTemplate?.(tpl.id, -1)}
+                          title="向左移動"
+                          aria-label={`左移「${tpl.label}」`}
+                          className="p-1 rounded text-amber-800 hover:bg-amber-200/70 disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                        >
+                          <ChevronLeft size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === templates.length - 1}
+                          onClick={() => onAdminMoveTemplate?.(tpl.id, 1)}
+                          title="向右移動"
+                          aria-label={`右移「${tpl.label}」`}
+                          className="p-1 rounded text-amber-800 hover:bg-amber-200/70 disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                        >
+                          <ChevronRight size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (window.confirm(`確定要刪除模板「${tpl.label}」嗎？`)) {
+                              if (selectedTemplate === tpl.id) setSelectedTemplate('blank');
+                              onAdminDeleteTemplate?.(tpl.id);
+                            }
+                          }}
+                          title={`刪除模板「${tpl.label}」`}
+                          aria-label={`刪除模板「${tpl.label}」`}
+                          className="p-1 rounded text-rose-600 hover:bg-rose-100 cursor-pointer"
+                        >
+                          <Trash2 size={11} />
+                        </button>
                       </div>
-                    </div>
-                  </button>
+                    )}
+                  </div>
                 ))}
+
+                {isAdminMode && (
+                  <button
+                    type="button"
+                    onClick={() => onAdminNewTemplate?.()}
+                    className="flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-amber-300 bg-amber-50/50 hover:bg-amber-100/70 hover:border-amber-400 p-2 transition-colors cursor-pointer text-center shrink-0 w-[124px] h-[112px] text-amber-800"
+                  >
+                    <Plus size={20} />
+                    <span className="text-[11px] font-semibold">新增模板</span>
+                  </button>
+                )}
               </div>
 
               {scrollState.left && (

@@ -14,13 +14,7 @@ export type BgTextureId =
   | 'grid'
   | 'diamond'
   | 'paper';
-export type ShapeDecoId =
-  | 'top-banner'
-  | 'left-stripe'
-  | 'bottom-wave'
-  | 'inner-frame'
-  | 'corner-arc'
-  | 'diag-ribbon';
+export type ShapeDecoId = string;
 export type GradientDir = 'diag-br' | 'right' | 'down' | 'diag-bl' | 'radial';
 export type CornerPos = 'br' | 'bl' | 'tr' | 'tl';
 export type GlowPos = 'tr-bl' | 'tl-br' | 'all';
@@ -124,4 +118,25 @@ export interface AppState {
   excludedColumns: string[];
   badgeConfig: BadgeConfig;
   printConfig: PrintConfig;
+}
+
+export interface CatalogTemplate {
+  id: string;
+  label: string;
+  badgeConfig: BadgeConfig;
+  previewData: Record<string, string>;
+}
+
+export interface CatalogShapeDeco {
+  id: string;
+  label: string;
+  baseWidth: number; // mm
+  baseHeight: number; // mm
+  elements: BadgeElement[];
+}
+
+export interface CatalogData {
+  version: 1;
+  templates: CatalogTemplate[];
+  shapeDecos: CatalogShapeDeco[];
 }

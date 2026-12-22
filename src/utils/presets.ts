@@ -1,7 +1,6 @@
 import type {
   BadgeConfig,
   BadgeElement,
-  ShapeDecoId,
   ShapeKind,
   StrokeStyle,
 } from '../types.ts';
@@ -21,7 +20,13 @@ import {
   createDefaultBgPattern,
 } from './bgPatterns.ts';
 
-export type { ShapeDecoId };
+export type BuiltinShapeDecoId =
+  | 'top-banner'
+  | 'left-stripe'
+  | 'bottom-wave'
+  | 'inner-frame'
+  | 'corner-arc'
+  | 'diag-ribbon';
 
 function toSvgDataUri(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.trim())}`;
@@ -34,7 +39,7 @@ function colorWithAlpha(color: string, alpha: number): string {
 }
 
 export interface ShapeDecoPreset {
-  id: ShapeDecoId;
+  id: BuiltinShapeDecoId;
   label: string;
 }
 
@@ -49,13 +54,13 @@ export const SHAPE_DECO_PRESETS: ShapeDecoPreset[] = [
 ];
 
 /** 產生幾何裝飾縮圖 SVG data URI（集中於裝飾定義旁避免與面板脫鉤） */
-export function buildShapeDecoThumbUri(id: ShapeDecoId, color: string): string {
+export function buildShapeDecoThumbUri(id: BuiltinShapeDecoId, color: string): string {
   const safeColor = color.replace(/[&<>"']/g, '');
   const bottomWavePath = buildWavePath(60, 14, 3, 0, true).replace(
     /([0-9.]+)\s+([0-9.]+)/g,
     (_, x, y) => `${x} ${(Number(y) + 22).toFixed(2)}`,
   );
-  const bodies: Record<ShapeDecoId, string> = {
+  const bodies: Record<BuiltinShapeDecoId, string> = {
     'top-banner': `<rect x="0" y="0" width="60" height="10" fill="${safeColor}"/>`,
     'left-stripe': `<rect x="0" y="0" width="8" height="36" fill="${safeColor}"/>`,
     'bottom-wave': `<path d="${bottomWavePath}" fill="${safeColor}" opacity="0.85"/>`,
@@ -148,7 +153,7 @@ function makeText(
 
 /** 依目前名牌尺寸建立可編輯的裝飾形狀元素（附帶 decoId 供面板多選切換） */
 export function buildShapeDecoElements(
-  id: ShapeDecoId,
+  id: BuiltinShapeDecoId,
   badgeWidthMm: number,
   badgeHeightMm: number,
   themeColor = DEFAULT_THEME_COLOR,
