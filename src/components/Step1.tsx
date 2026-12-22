@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import type * as XLSXType from 'xlsx';
 import {
   UploadCloud,
@@ -10,6 +10,9 @@ import {
   Search,
   Sparkles,
   RefreshCw,
+  X,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type { AppState, BadgeConfig } from '../types.ts';
 import type { UpdateStateFn } from '../App.tsx';
@@ -29,18 +32,27 @@ interface Props {
 type TemplateSelection = 'saved' | 'blank' | StarterTemplateId;
 
 const DEFAULT_TEMPLATE_COLOR = '#4f46e5';
+const PREVIEW_LIMIT = 200;
+
+const SAMPLE_COLUMNS = ['姓名', '單位', '職稱', '編號'];
+const SAMPLE_ROWS: Record<string, string>[] = [
+  { 姓名: '王小明', 單位: '產品研發部', 職稱: '資深工程師', 編號: '001' },
+  { 姓名: '林美華', 單位: '品牌設計中心', 職稱: '設計總監', 編號: '002' },
+  { 姓名: '陳志豪', 單位: '客戶成功部', 職稱: '專案經理', 編號: '003' },
+  { 姓名: '張雅婷', 單位: '資料科學組', 職稱: '主任研究員', 編號: '004' },
+  { 姓名: '黃建宏', 單位: '財務管理處', 職稱: '資深專員', 編號: '005' },
+  { 姓名: '李思穎', 單位: '營運規劃部', 職稱: '副理', 編號: '006' },
+];
 
 function TemplateThumb({
   badgeConfig,
   data,
-  boxW,
-  boxH,
 }: {
   badgeConfig: BadgeConfig;
   data: Record<string, string> | null;
-  boxW: number;
-  boxH: number;
 }) {
+  const boxW = 92;
+  const boxH = 56;
   const fullW = badgeConfig.width * SCALE;
   const fullH = badgeConfig.height * SCALE;
   const scale = Math.min(boxW / fullW, boxH / fullH);
@@ -60,28 +72,12 @@ function TemplateThumb({
             pointerEvents: 'none',
           }}
         >
-          <BadgeSurface
-            badgeConfig={badgeConfig}
-            data={data}
-            missingFieldMode="bracket"
-          />
+          <BadgeSurface badgeConfig={badgeConfig} data={data} missingFieldMode="bracket" />
         </div>
       </div>
     </div>
   );
 }
-
-const PREVIEW_LIMIT = 200;
-
-const SAMPLE_COLUMNS = ['姓名', '單位', '職稱', '編號'];
-const SAMPLE_ROWS: Record<string, string>[] = [
-  { 姓名: '王小明', 單位: '產品研發部', 職稱: '資深工程師', 編號: '001' },
-  { 姓名: '林美華', 單位: '品牌設計中心', 職稱: '設計總監', 編號: '002' },
-  { 姓名: '陳志豪', 單位: '客戶成功部', 職稱: '專案經理', 編號: '003' },
-  { 姓名: '張雅婷', 單位: '資料科學組', 職稱: '主任研究員', 編號: '004' },
-  { 姓名: '黃建宏', 單位: '財務管理處', 職稱: '資深專員', 編號: '005' },
-  { 姓名: '李思穎', 單位: '營運規劃部', 職稱: '副理', 編號: '006' },
-];
 
 function readWorkbookSheet(
   xlsx: typeof XLSXType,
@@ -116,8 +112,11 @@ export default function Step1({ state, updateState }: Props) {
   const [fileName, setFileName] = useState<string | null>(null);
   const [workbook, setWorkbook] = useState<XLSXType.WorkBook | null>(null);
   const [selectedSheet, setSelectedSheet] = useState<string>('');
+  const [scrollState, setScrollState] = useState({ left: false, right: false });
+
   const xlsxRef = useRef<typeof XLSXType | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const templateRowRef = useRef<HTMLDivElement>(null);
 
   const hasData = state.excelData.length > 0;
 
@@ -130,6 +129,28 @@ export default function Step1({ state, updateState }: Props) {
     [],
   );
 
+  const syncScrollState = useCallback(() => {
+    const el = templateRowRef.current;
+    if (!el) return;
+    setScrollState({
+      left: el.scrollLeft > 2,
+      right: el.scrollLeft + el.clientWidth < el.scrollWidth - 2,
+    });
+  }, []);
+
+  useEffect(() => {
+    syncScrollState();
+    const el = templateRowRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(syncScrollState);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [syncScrollState, hasExistingDesign]);
+
+  const scrollTemplates = (dir: -1 | 1) => {
+    templateRowRef.current?.scrollBy({ left: dir * 280, behavior: 'smooth' });
+  };
+
   const applyParsedSheet = (
     xlsx: typeof XLSXType,
     wb: XLSXType.WorkBook,
@@ -140,12 +161,11 @@ export default function Step1({ state, updateState }: Props) {
     if (headerFlag && excelData.length === 0) {
       setError('此工作表只有標題列，沒有有效資料列（若無標題列請取消勾選「第一列為標題列」）。');
     }
-    const allIndices = excelData.map((_, i) => i);
     setSearchQuery('');
     updateState({
       columns,
       excelData,
-      selectedRowIndices: allIndices,
+      selectedRowIndices: excelData.map((_, i) => i),
     });
   };
 
@@ -190,12 +210,36 @@ export default function Step1({ state, updateState }: Props) {
     await processFile(file);
   };
 
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+      setIsDragging(false);
+    }
+  };
+
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
     await processFile(file);
+  };
+
+  const handleClearData = () => {
+    setError(null);
+    setFileName(null);
+    setWorkbook(null);
+    setSelectedSheet('');
+    setSearchQuery('');
+    updateState({
+      columns: [],
+      excelData: [],
+      selectedRowIndices: [],
+    });
   };
 
   const handleLoadSample = () => {
@@ -304,193 +348,245 @@ export default function Step1({ state, updateState }: Props) {
     }
   };
 
-  const renderTemplatePicker = (compact: boolean) => {
-    const boxW = compact ? 68 : 96;
-    const boxH = compact ? 44 : 60;
-    const cardBase = (active: boolean) =>
-      `group flex flex-col items-center gap-1.5 rounded-xl border p-2 transition-colors cursor-pointer text-center shrink-0 ${
-        active
-          ? 'border-indigo-500 bg-indigo-50/60 ring-1 ring-indigo-500'
-          : 'border-slate-200 bg-white hover:border-indigo-300 hover:bg-slate-50'
-      }`;
-
-    return (
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold text-slate-700 tracking-wide">
-            選擇模板
-          </h3>
-          <span className="text-[11px] text-slate-400">
-            按「{hasData ? '下一步' : '進入設計'}」後依名單欄位自動套用
-          </span>
-        </div>
-        <div
-          role="radiogroup"
-          aria-label="選擇模板"
-          className={
-            compact
-              ? 'flex gap-2 overflow-x-auto thin-scroll pb-1'
-              : 'grid grid-cols-2 sm:grid-cols-4 gap-2.5'
-          }
-        >
-          {hasExistingDesign && (
-            <button
-              type="button"
-              role="radio"
-              aria-checked={selectedTemplate === 'saved'}
-              onClick={() => setSelectedTemplate('saved')}
-              className={cardBase(selectedTemplate === 'saved')}
-            >
-              <TemplateThumb
-                badgeConfig={state.badgeConfig}
-                data={state.excelData[0] ?? null}
-                boxW={boxW}
-                boxH={boxH}
-              />
-              <div className="min-w-0 w-full">
-                <div className="text-[11px] font-semibold text-slate-800 truncate">
-                  繼續上次設計
-                </div>
-                <div className="text-[10px] text-slate-400 tabular-nums">
-                  {state.badgeConfig.width}×{state.badgeConfig.height} mm
-                </div>
-              </div>
-            </button>
-          )}
-
-          <button
-            type="button"
-            role="radio"
-            aria-checked={selectedTemplate === 'blank'}
-            onClick={() => setSelectedTemplate('blank')}
-            className={cardBase(selectedTemplate === 'blank')}
-          >
-            <div
-              className="flex items-center justify-center rounded bg-slate-100/80 shrink-0"
-              style={{ width: `${boxW + 8}px`, height: `${boxH + 8}px` }}
-            >
-              <div
-                className="bg-white border border-dashed border-slate-300 rounded-[2px] flex items-center justify-center text-[10px] text-slate-400"
-                style={{ width: `${boxW}px`, height: `${boxH}px` }}
-              >
-                空白
-              </div>
-            </div>
-            <div className="min-w-0 w-full">
-              <div className="text-[11px] font-semibold text-slate-800 truncate">
-                空白
-              </div>
-              <div className="text-[10px] text-slate-400 tabular-nums">
-                90×54 mm
-              </div>
-            </div>
-          </button>
-
-          {templatePreviews.map(({ meta, config }) => (
-            <button
-              key={meta.id}
-              type="button"
-              role="radio"
-              aria-checked={selectedTemplate === meta.id}
-              onClick={() => setSelectedTemplate(meta.id)}
-              className={cardBase(selectedTemplate === meta.id)}
-            >
-              <TemplateThumb
-                badgeConfig={config}
-                data={null}
-                boxW={boxW}
-                boxH={boxH}
-              />
-              <div className="min-w-0 w-full">
-                <div className="text-[11px] font-semibold text-slate-800 truncate">
-                  {meta.label}
-                </div>
-                <div className="text-[10px] text-slate-400 tabular-nums">
-                  {meta.sizeLabel}
-                </div>
-              </div>
-            </button>
-          ))}
-        </div>
-      </div>
-    );
-  };
-
-  const hiddenFileInput = (
-    <input
-      ref={fileInputRef}
-      type="file"
-      accept=".xlsx,.xls,.csv"
-      onChange={handleFileUpload}
-      className="hidden"
-      disabled={loading}
-      aria-label="上傳 Excel 或 CSV 檔案"
-    />
-  );
+  const cardBase = (active: boolean) =>
+    `flex flex-col items-center gap-1.5 rounded-xl border p-2 transition-colors cursor-pointer text-center shrink-0 w-[124px] ${
+      active
+        ? 'border-indigo-500 bg-indigo-50/60 ring-1 ring-indigo-500'
+        : 'border-slate-200 bg-white hover:border-indigo-300 hover:bg-slate-50'
+    }`;
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto thin-scroll p-4 lg:p-6 bg-slate-50 flex flex-col">
-      {hiddenFileInput}
+    <div className="flex-1 min-h-0 overflow-y-auto thin-scroll p-3 sm:p-4 bg-slate-50 flex flex-col">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".xlsx,.xls,.csv"
+        onChange={handleFileUpload}
+        className="hidden"
+        disabled={loading}
+        aria-label="上傳 Excel 或 CSV 檔案"
+      />
 
-      {!hasData ? (
-        /* 空狀態：聚焦上傳、模板選擇、隱私說明與快速體驗 */
-        <div className="flex-1 flex items-center justify-center py-4">
-          <div className="max-w-3xl w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-5">
-            <div className="space-y-1">
-              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-                匯入名牌資料
-              </h2>
-              <p className="text-sm text-slate-500">
-                上傳 .xlsx、.xls 或 .csv 名單，系統會自動保留前導零與日期文字。
-              </p>
-            </div>
+      <div className="flex-1 flex items-center justify-center">
+        <div className="max-w-4xl w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-3 min-w-0">
+          {/* 標題 */}
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-xl font-bold text-slate-900 tracking-tight">匯入名牌資料</h2>
+            <p className="text-xs text-slate-500">
+              支援 .xlsx、.xls、.csv（自動保留前導零與日期文字）
+            </p>
+          </div>
 
-            <div
-              role="button"
-              tabIndex={0}
-              onClick={() => fileInputRef.current?.click()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  fileInputRef.current?.click();
-                }
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragging(true);
-              }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={handleDrop}
-              className={`border-2 border-dashed rounded-xl px-6 py-10 text-center transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-                isDragging
-                  ? 'border-indigo-500 bg-indigo-50'
-                  : 'border-slate-300 hover:border-indigo-400 hover:bg-slate-50'
-              }`}
-            >
-              <UploadCloud
-                className={`mx-auto h-10 w-10 mb-3 transition-colors ${
-                  isDragging ? 'text-indigo-600' : 'text-slate-400'
+          {/* 主資料區：原地切換上傳虛線框 / 已匯入資料表格 */}
+          <div
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            className="relative"
+          >
+            {!hasData ? (
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => fileInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                className={`h-[200px] sm:h-[224px] border-2 border-dashed rounded-xl px-6 flex flex-col items-center justify-center text-center transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                  isDragging
+                    ? 'border-indigo-500 bg-indigo-50'
+                    : 'border-slate-300 hover:border-indigo-400 hover:bg-slate-50'
                 }`}
-              />
-              <p className="text-base font-semibold text-slate-800">
-                {loading ? '正在解析檔案…' : '點擊選擇或拖曳檔案至此'}
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                支援多工作表切換、UTF-8 BOM 與 Big5 編碼 CSV
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <label className="flex items-center gap-2 text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={hasHeader}
-                  onChange={(e) => handleHeaderToggle(e.target.checked)}
-                  className="w-4 h-4 accent-indigo-600 rounded"
+              >
+                <UploadCloud
+                  className={`h-10 w-10 mb-2.5 transition-colors ${
+                    isDragging ? 'text-indigo-600' : 'text-slate-400'
+                  }`}
                 />
-                <span>第一列為標題列</span>
-              </label>
+                <p className="text-base font-semibold text-slate-800">
+                  {loading ? '正在解析檔案…' : '點擊選擇或拖曳檔案至此'}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  支援多工作表切換、UTF-8 BOM 與 Big5 編碼 CSV
+                </p>
+              </div>
+            ) : (
+              <div
+                className={`h-[200px] sm:h-[224px] border rounded-xl flex flex-col overflow-hidden bg-white transition-colors ${
+                  isDragging ? 'border-indigo-500 ring-2 ring-indigo-500/20' : 'border-slate-200'
+                }`}
+              >
+                {/* 內部檔案工具列＋右上角清除 × */}
+                <div className="px-3 py-2 border-b border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileSpreadsheet size={16} className="text-indigo-600 shrink-0" />
+                    <span className="text-xs font-semibold text-slate-900 truncate max-w-[180px] sm:max-w-[240px]">
+                      {fileName ?? '已匯入名單'}
+                    </span>
+                    <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
+                      {state.excelData.length} 筆 · {state.columns.length} 欄
+                    </span>
+                    {workbook && workbook.SheetNames.length > 1 && (
+                      <select
+                        id="sheet-select"
+                        aria-label="選擇工作表"
+                        value={selectedSheet}
+                        onChange={(e) => handleSheetChange(e.target.value)}
+                        className="h-7 border border-slate-300 rounded-md px-2 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      >
+                        {workbook.SheetNames.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
 
+                  <div className="flex items-center gap-2 ml-auto">
+                    <div className="relative w-36 sm:w-44">
+                      <Search
+                        size={13}
+                        className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                      />
+                      <input
+                        type="search"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="搜尋勾選…"
+                        aria-label="搜尋名單"
+                        className="w-full h-7 pl-7 pr-2 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      />
+                    </div>
+                    <span className="text-[11px] text-slate-600 tabular-nums hidden sm:inline shrink-0">
+                      已選 <strong className="text-indigo-700">{state.selectedRowIndices.length}</strong>/{state.excelData.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleClearData}
+                      title="清除名單並重新上傳"
+                      aria-label="清除名單"
+                      className="w-7 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer shrink-0"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 內部資料表格 */}
+                <div className="flex-1 min-h-0 overflow-auto thin-scroll">
+                  <table className="w-full text-xs sm:text-sm text-left border-collapse">
+                    <thead className="bg-slate-50 sticky top-0 z-10 border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-1.5 w-9 text-center">
+                          <input
+                            type="checkbox"
+                            checked={allFilteredSelected}
+                            ref={(el) => {
+                              if (el) el.indeterminate = someFilteredSelected;
+                            }}
+                            onChange={toggleAllFiltered}
+                            aria-label="全選或取消全選目前顯示列"
+                            className="w-3.5 h-3.5 accent-indigo-600 rounded cursor-pointer"
+                          />
+                        </th>
+                        <th className="px-2 py-1.5 w-10 text-xs font-semibold text-slate-500">#</th>
+                        {state.columns.map((col) => (
+                          <th
+                            key={col}
+                            className="px-3 py-1.5 text-xs font-semibold text-slate-600 whitespace-nowrap"
+                          >
+                            {col}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {visibleRows.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={state.columns.length + 2}
+                            className="px-4 py-8 text-center text-xs text-slate-500"
+                          >
+                            找不到符合「{searchQuery}」的資料。
+                          </td>
+                        </tr>
+                      ) : (
+                        visibleRows.map(({ row, idx }) => {
+                          const checked = selectedSet.has(idx);
+                          return (
+                            <tr
+                              key={idx}
+                              onClick={() => toggleRow(idx)}
+                              className={`cursor-pointer transition-colors ${
+                                checked
+                                  ? 'hover:bg-indigo-50/40 text-slate-800'
+                                  : 'bg-slate-50/60 text-slate-400 hover:bg-slate-100/60'
+                              }`}
+                            >
+                              <td
+                                className="px-3 py-1.5 text-center"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleRow(idx)}
+                                  aria-label={`選取第 ${idx + 1} 筆資料`}
+                                  className="w-3.5 h-3.5 accent-indigo-600 rounded cursor-pointer"
+                                />
+                              </td>
+                              <td className="px-2 py-1.5 text-xs text-slate-400 tabular-nums">
+                                {idx + 1}
+                              </td>
+                              {state.columns.map((col) => (
+                                <td
+                                  key={col}
+                                  className="px-3 py-1.5 whitespace-nowrap max-w-[200px] truncate"
+                                >
+                                  {row[col]}
+                                </td>
+                              ))}
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {filteredRows.length > PREVIEW_LIMIT && (
+                  <div className="px-3 py-1 text-[11px] text-slate-500 bg-slate-50 border-t border-slate-100 shrink-0">
+                    表格僅顯示前 {PREVIEW_LIMIT} 筆，實際輸出包含全部已勾選資料列。
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 拖曳覆蓋提示（已有資料時） */}
+            {hasData && isDragging && (
+              <div className="absolute inset-0 rounded-xl bg-indigo-50/90 border-2 border-dashed border-indigo-500 flex items-center justify-center pointer-events-none z-20">
+                <p className="text-sm font-semibold text-indigo-700">放開檔案以更換名單</p>
+              </div>
+            )}
+          </div>
+
+          {/* 固定控制列 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <label className="flex items-center gap-2 text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={hasHeader}
+                onChange={(e) => handleHeaderToggle(e.target.checked)}
+                className="w-4 h-4 accent-indigo-600 rounded"
+              />
+              <span>第一列為標題列</span>
+            </label>
+
+            {!hasData ? (
               <button
                 type="button"
                 onClick={handleLoadSample}
@@ -499,125 +595,146 @@ export default function Step1({ state, updateState }: Props) {
                 <Sparkles size={14} />
                 <span>載入範例名單試用</span>
               </button>
-            </div>
-
-            <div className="pt-2 border-t border-slate-100">
-              {renderTemplatePicker(false)}
-            </div>
-
-            {error && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 text-red-700 bg-red-50 border border-red-200 p-3 rounded-lg text-sm"
-              >
-                <AlertCircle size={17} className="shrink-0 mt-0.5" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <div className="flex items-start gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2.5">
-              <ShieldCheck size={15} className="text-indigo-600 shrink-0 mt-0.5" />
-              <span>所有名單僅在瀏覽器本機解析與輸出，不會上傳伺服器，也不會存入瀏覽器暫存。</span>
-            </div>
-
-            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={handleProceed}
-                className="w-full sm:w-auto px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-300 bg-white hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
-              >
-                {selectedTemplate === 'saved'
-                  ? '繼續上次設計'
-                  : selectedTemplate === 'blank'
-                    ? '略過匯入，以空白開始'
-                    : '略過匯入，套用模板設計'}
-              </button>
-
-              <button
-                type="button"
-                disabled
-                className="w-full sm:w-auto px-5 py-2.5 text-sm font-semibold rounded-lg bg-slate-100 text-slate-400 cursor-not-allowed flex items-center justify-center gap-2"
-              >
-                <span>下一步：設計名牌</span>
-                <ArrowRight size={16} />
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : (
-        /* 已載入狀態：收合檔案列，將主要視覺空間交給資料表格與勾選操作 */
-        <div className="max-w-5xl w-full mx-auto flex-1 min-h-0 flex flex-col gap-3">
-          {/* 緊湊檔案工具列 */}
-          <div className="bg-white rounded-xl border border-slate-200 shadow-xs px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-                <FileSpreadsheet size={20} />
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-slate-900 truncate">
-                  {fileName ?? '已匯入名單'}
-                </p>
-                <p className="text-xs text-slate-500 tabular-nums">
-                  共 {state.excelData.length} 筆 · {state.columns.length} 欄 · 本機處理不上傳
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {workbook && workbook.SheetNames.length > 1 && (
-                <select
-                  id="sheet-select"
-                  aria-label="選擇工作表"
-                  value={selectedSheet}
-                  onChange={(e) => handleSheetChange(e.target.value)}
-                  className="h-9 border border-slate-300 rounded-lg px-2.5 text-xs sm:text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                >
-                  {workbook.SheetNames.map((name) => (
-                    <option key={name} value={name}>
-                      工作表：{name}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              {workbook && (
-                <label className="h-9 flex items-center gap-1.5 px-3 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50 text-xs text-slate-700 select-none">
-                  <input
-                    type="checkbox"
-                    checked={hasHeader}
-                    onChange={(e) => handleHeaderToggle(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-indigo-600 rounded"
-                  />
-                  <span>首列標題</span>
-                </label>
-              )}
-
+            ) : (
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={loading}
-                className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-50 text-slate-700 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-indigo-700 hover:bg-indigo-50 border border-slate-200 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer"
               >
                 <RefreshCw size={13} />
                 <span>{loading ? '解析中…' : '更換檔案'}</span>
               </button>
+            )}
+          </div>
+
+          {/* 模板選擇列（固定單列、可左右捲動） */}
+          <div className="pt-2.5 border-t border-slate-100 space-y-2 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-700 tracking-wide">選擇模板</h3>
+              <span className="text-[11px] text-slate-400">
+                按「{hasData ? '下一步' : '進入設計'}」後依名單欄位自動套用
+              </span>
+            </div>
+
+            <div className="relative">
+              {scrollState.left && (
+                <button
+                  type="button"
+                  onClick={() => scrollTemplates(-1)}
+                  aria-label="向左捲動模板"
+                  className="hidden sm:flex absolute left-1 top-1/2 -translate-y-1/2 z-10 w-8 h-8 items-center justify-center rounded-full bg-white/95 border border-slate-200 shadow-md text-slate-700 hover:text-indigo-700 hover:border-indigo-300 cursor-pointer"
+                >
+                  <ChevronLeft size={16} />
+                </button>
+              )}
+
+              <div
+                ref={templateRowRef}
+                onScroll={syncScrollState}
+                role="radiogroup"
+                aria-label="選擇模板"
+                className="flex flex-nowrap gap-2.5 overflow-x-auto thin-scroll py-1 px-0.5 scroll-smooth"
+              >
+                {hasExistingDesign && (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedTemplate === 'saved'}
+                    onClick={() => setSelectedTemplate('saved')}
+                    className={cardBase(selectedTemplate === 'saved')}
+                  >
+                    <TemplateThumb
+                      badgeConfig={state.badgeConfig}
+                      data={state.excelData[0] ?? null}
+                    />
+                    <div className="min-w-0 w-full">
+                      <div className="text-[11px] font-semibold text-slate-800 truncate">
+                        繼續上次設計
+                      </div>
+                      <div className="text-[10px] text-slate-400 tabular-nums">
+                        {state.badgeConfig.width}×{state.badgeConfig.height} mm
+                      </div>
+                    </div>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selectedTemplate === 'blank'}
+                  onClick={() => setSelectedTemplate('blank')}
+                  className={cardBase(selectedTemplate === 'blank')}
+                >
+                  <div className="flex items-center justify-center rounded bg-slate-100/80 shrink-0 w-[100px] h-[64px]">
+                    <div className="w-[92px] h-[56px] bg-white border border-dashed border-slate-300 rounded-[2px] flex items-center justify-center text-[10px] text-slate-400">
+                      空白
+                    </div>
+                  </div>
+                  <div className="min-w-0 w-full">
+                    <div className="text-[11px] font-semibold text-slate-800 truncate">空白</div>
+                    <div className="text-[10px] text-slate-400 tabular-nums">90×54 mm</div>
+                  </div>
+                </button>
+
+                {templatePreviews.map(({ meta, config }) => (
+                  <button
+                    key={meta.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedTemplate === meta.id}
+                    onClick={() => setSelectedTemplate(meta.id)}
+                    className={cardBase(selectedTemplate === meta.id)}
+                  >
+                    <TemplateThumb badgeConfig={config} data={null} />
+                    <div className="min-w-0 w-full">
+                      <div className="text-[11px] font-semibold text-slate-800 truncate">
+                        {meta.label}
+                      </div>
+                      <div className="text-[10px] text-slate-400 tabular-nums">
+                        {meta.sizeLabel}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {scrollState.left && (
+                <div className="pointer-events-none hidden sm:block absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-white to-transparent" />
+              )}
+              {scrollState.right && (
+                <>
+                  <div className="pointer-events-none hidden sm:block absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-white to-transparent" />
+                  <button
+                    type="button"
+                    onClick={() => scrollTemplates(1)}
+                    aria-label="向右捲動模板"
+                    className="hidden sm:flex absolute right-1 top-1/2 -translate-y-1/2 z-10 w-8 h-8 items-center justify-center rounded-full bg-white/95 border border-slate-200 shadow-md text-slate-700 hover:text-indigo-700 hover:border-indigo-300 cursor-pointer"
+                  >
+                    <ChevronRight size={16} />
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 shrink-0">
-            {renderTemplatePicker(true)}
-          </div>
-
+          {/* 統一提示區 */}
           {error && (
-            <div role="alert" className="flex items-center gap-2 text-red-700 bg-red-50 border border-red-200 px-3.5 py-2.5 rounded-lg text-sm shrink-0">
-              <AlertCircle size={17} className="shrink-0" />
+            <div
+              role="alert"
+              className="flex items-start gap-2 text-red-700 bg-red-50 border border-red-200 p-2.5 rounded-lg text-xs sm:text-sm"
+            >
+              <AlertCircle size={16} className="shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
-          {missingColumns.length > 0 && selectedTemplate === 'saved' && (
-            <div role="alert" className="flex items-start gap-2 text-amber-800 bg-amber-50 border border-amber-200 px-3.5 py-2.5 rounded-lg text-xs sm:text-sm shrink-0">
-              <AlertTriangle size={17} className="shrink-0 mt-0.5" />
+          {hasData && missingColumns.length > 0 && selectedTemplate === 'saved' && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg text-xs"
+            >
+              <AlertTriangle size={15} className="shrink-0 mt-0.5" />
               <span>
                 現有設計引用了新名單中不存在的欄位：
                 <strong>{missingColumns.join('、')}</strong>，請於下一步重新指定。
@@ -625,132 +742,55 @@ export default function Step1({ state, updateState }: Props) {
             </div>
           )}
 
-          {/* 資料預覽卡片：佔滿剩餘高度 */}
-          <div className="bg-white rounded-xl border border-slate-200 shadow-xs flex-1 min-h-[260px] flex flex-col overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 shrink-0">
-              <div className="relative flex-1 min-w-[180px] max-w-xs">
-                <Search
-                  size={15}
-                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
-                />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜尋姓名或欄位以勾選補印…"
-                  aria-label="搜尋名單"
-                  className="w-full h-8 pl-8 pr-2.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                />
-              </div>
-
-              <div className="text-xs text-slate-600 tabular-nums">
-                已勾選 <strong className="text-indigo-700">{state.selectedRowIndices.length}</strong> /{' '}
-                {state.excelData.length} 筆
-                {searchQuery.trim() && `（篩選顯示 ${filteredRows.length} 筆）`}
-              </div>
+          {/* 底部操作列＋單行隱私說明 */}
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2.5 border-t border-slate-100">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+              <ShieldCheck size={14} className="text-indigo-600 shrink-0" />
+              <span>所有名單僅於本機解析，不上傳伺服器也不會存入暫存。</span>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-auto thin-scroll">
-              <table className="w-full text-sm text-left border-collapse">
-                <thead className="bg-slate-50 sticky top-0 z-10 border-b border-slate-200">
-                  <tr>
-                    <th className="px-3 py-2 w-10 text-center">
-                      <input
-                        type="checkbox"
-                        checked={allFilteredSelected}
-                        ref={(el) => {
-                          if (el) el.indeterminate = someFilteredSelected;
-                        }}
-                        onChange={toggleAllFiltered}
-                        aria-label="全選或取消全選目前顯示列"
-                        className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
-                      />
-                    </th>
-                    <th className="px-2.5 py-2 w-12 text-xs font-semibold text-slate-500">#</th>
-                    {state.columns.map((col) => (
-                      <th
-                        key={col}
-                        className="px-3 py-2 text-xs font-semibold text-slate-600 whitespace-nowrap"
-                      >
-                        {col}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {visibleRows.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={state.columns.length + 2}
-                        className="px-4 py-8 text-center text-sm text-slate-500"
-                      >
-                        找不到符合「{searchQuery}」的資料。
-                      </td>
-                    </tr>
-                  ) : (
-                    visibleRows.map(({ row, idx }) => {
-                      const checked = selectedSet.has(idx);
-                      return (
-                        <tr
-                          key={idx}
-                          onClick={() => toggleRow(idx)}
-                          className={`cursor-pointer transition-colors ${
-                            checked
-                              ? 'hover:bg-indigo-50/40 text-slate-800'
-                              : 'bg-slate-50/60 text-slate-400 hover:bg-slate-100/60'
-                          }`}
-                        >
-                          <td
-                            className="px-3 py-2 text-center"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleRow(idx)}
-                              aria-label={`選取第 ${idx + 1} 筆資料`}
-                              className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
-                            />
-                          </td>
-                          <td className="px-2.5 py-2 text-xs text-slate-400 tabular-nums">
-                            {idx + 1}
-                          </td>
-                          {state.columns.map((col) => (
-                            <td
-                              key={col}
-                              className="px-3 py-2 whitespace-nowrap max-w-[220px] truncate"
-                            >
-                              {row[col]}
-                            </td>
-                          ))}
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+              {!hasData ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleProceed}
+                    className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 bg-white hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+                  >
+                    {selectedTemplate === 'saved'
+                      ? '繼續上次設計'
+                      : selectedTemplate === 'blank'
+                        ? '略過匯入，以空白開始'
+                        : '略過匯入，套用模板設計'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled
+                    className="px-5 py-2 text-sm font-semibold rounded-lg bg-slate-100 text-slate-400 cursor-not-allowed flex items-center justify-center gap-1.5"
+                  >
+                    <span>下一步：設計名牌</span>
+                    <ArrowRight size={15} />
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleProceed}
+                  disabled={state.selectedRowIndices.length === 0}
+                  className={`px-5 py-2 text-sm font-semibold rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
+                    state.selectedRowIndices.length === 0
+                      ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                      : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs cursor-pointer'
+                  }`}
+                >
+                  <span>下一步：設計名牌（已選 {state.selectedRowIndices.length} 筆）</span>
+                  <ArrowRight size={15} />
+                </button>
+              )}
             </div>
-
-            {filteredRows.length > PREVIEW_LIMIT && (
-              <div className="px-4 py-1.5 text-[11px] text-slate-500 bg-slate-50 border-t border-slate-100 shrink-0">
-                表格僅顯示前 {PREVIEW_LIMIT} 筆，實際輸出會包含所有已勾選資料列。
-              </div>
-            )}
-          </div>
-
-          {/* 底部主操作列 */}
-          <div className="flex items-center justify-end gap-3 shrink-0 pt-1">
-            <button
-              type="button"
-              onClick={handleProceed}
-              className="w-full sm:w-auto px-6 py-2.5 text-sm font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <span>下一步：設計名牌（已選 {state.selectedRowIndices.length} 筆）</span>
-              <ArrowRight size={16} />
-            </button>
           </div>
         </div>
-      )}
+      </div>
     </div>
   );
 }
