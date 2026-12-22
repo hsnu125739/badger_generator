@@ -613,10 +613,13 @@ export default function Step1({ state, updateState }: Props) {
                                 <span className={isExcluded ? 'line-through' : ''}>{col}</span>
                                 <button
                                   type="button"
-                                  onClick={() => toggleColumn(col)}
+                                  onClick={(e) => {
+                                    e.currentTarget.blur();
+                                    toggleColumn(col);
+                                  }}
                                   title={isExcluded ? `加入「${col}」欄位` : `移除「${col}」欄位`}
                                   aria-label={isExcluded ? `加入「${col}」欄位` : `移除「${col}」欄位`}
-                                  className={`p-0.5 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer ${
+                                  className={`p-0.5 rounded opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer ${
                                     isExcluded
                                       ? 'text-emerald-600 hover:text-emerald-700 hover:bg-emerald-100'
                                       : 'text-red-500 hover:text-red-700 hover:bg-red-100'
@@ -676,7 +679,7 @@ export default function Step1({ state, updateState }: Props) {
                                 <span
                                   className={`text-xs text-slate-400 tabular-nums transition-opacity ${
                                     sheetRows.length > 0
-                                      ? 'group-hover:opacity-0 group-focus-within:opacity-0'
+                                      ? 'group-hover:opacity-0 group-has-[button:focus-visible]:opacity-0'
                                       : ''
                                   }`}
                                 >
@@ -685,10 +688,13 @@ export default function Step1({ state, updateState }: Props) {
                                 {sheetRows.length > 0 && (
                                   <button
                                     type="button"
-                                    onClick={() => handleSetHeaderRow(idx)}
+                                    onClick={(e) => {
+                                      e.currentTarget.blur();
+                                      handleSetHeaderRow(idx);
+                                    }}
                                     title="將此列設為標題列"
                                     aria-label={`將第 ${idx + 1} 列設為標題列`}
-                                    className="absolute inset-0 m-auto w-7 h-6 rounded flex items-center justify-center text-indigo-600 hover:bg-indigo-100 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                                    className="absolute inset-0 m-auto w-7 h-6 rounded flex items-center justify-center text-indigo-600 hover:bg-indigo-100 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
                                   >
                                     <Heading size={14} strokeWidth={2.2} />
                                   </button>
@@ -757,10 +763,10 @@ export default function Step1({ state, updateState }: Props) {
               {hasData && sheetRows.length > 0 && (
                 <span className="text-[11px] text-slate-400">
                   {!hasHeader
-                    ? '移至列號可改設為標題'
+                    ? '點擊列號可改設為標題'
                     : headerRowIndex !== null && headerRowIndex > 0
                       ? `目前第 ${headerRowIndex + 1} 列`
-                      : '預設第 1 列 · 移至列號可改設'}
+                      : '預設第一列，點擊列號可改設'}
                 </span>
               )}
             </div>
