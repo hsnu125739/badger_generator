@@ -99,7 +99,9 @@ function ShapeSvg({ element }: { element: BadgeElement }) {
 
   if (kind === 'triangle') {
     const half = strokeWidth / 2;
-    const pts = `${w / 2},${half} ${w - half},${h - half} ${half},${h - half}`;
+    const apexPct = Math.max(0, Math.min(100, element.triangleApex ?? 50));
+    const apexX = half + (Math.max(0, w - strokeWidth) * apexPct) / 100;
+    const pts = `${apexX},${half} ${w - half},${h - half} ${half},${h - half}`;
     return (
       <svg
         width="100%"

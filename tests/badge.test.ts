@@ -426,6 +426,28 @@ describe('shape, snap, glow, and rotation helpers', () => {
             lineHeight: 1.6,
             rotation: -15,
           },
+          {
+            id: 'tri1',
+            type: 'shape',
+            content: '三角形',
+            shapeKind: 'triangle',
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 80,
+            triangleApex: 25.5,
+          },
+          {
+            id: 'tri2',
+            type: 'shape',
+            content: '三角形夾限',
+            shapeKind: 'triangle',
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 80,
+            triangleApex: 150,
+          },
         ],
       },
     });
@@ -441,6 +463,8 @@ describe('shape, snap, glow, and rotation helpers', () => {
     assert.equal(t1.letterSpacing, 3.5);
     assert.equal(t1.lineHeight, 1.6);
     assert.equal(t1.rotation, -15);
+    assert.equal(parsed.badgeConfig.elements[2].triangleApex, 25.5);
+    assert.equal(parsed.badgeConfig.elements[3].triangleApex, 100);
   });
 });
 

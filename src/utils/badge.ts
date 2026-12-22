@@ -768,6 +768,9 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
           ? (el.strokeStyle as StrokeStyle)
           : undefined,
       borderRadius: isFiniteNum(el.borderRadius) ? Math.max(0, el.borderRadius) : undefined,
+      triangleApex: isFiniteNum(el.triangleApex)
+        ? Math.max(0, Math.min(100, el.triangleApex))
+        : undefined,
       waveCount: isFiniteNum(el.waveCount)
         ? Math.max(1, Math.min(20, Math.round(el.waveCount)))
         : undefined,

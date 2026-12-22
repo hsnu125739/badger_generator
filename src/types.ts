@@ -73,6 +73,7 @@ export interface BadgeElement {
   strokeWidth?: number;
   strokeStyle?: StrokeStyle;
   borderRadius?: number;
+  triangleApex?: number; // 三角形頂點水平位置百分比 (0..100，預設 50)
   waveCount?: number;
   waveFill?: boolean;
   decoId?: ShapeDecoId; // 內建形狀裝飾來源識別（複製元素時清除）

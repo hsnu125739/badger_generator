@@ -96,7 +96,10 @@ export default function Step2({
   const [showGuides, setShowGuides] = useState(true);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [snapGuides, setSnapGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
-  const [resizeDraft, setResizeDraft] = useState<(ResizeRect & { id: string }) | null>(null);
+  const [elementDraft, setElementDraft] = useState<{
+    id: string;
+    patch: Partial<BadgeElement>;
+  } | null>(null);
   const [templateMsg, setTemplateMsg] = useState<TemplateMsg>(null);
 
   const [historyCounts, setHistoryCounts] = useState({ past: 0, future: 0 });
@@ -737,10 +740,13 @@ export default function Step2({
                 renderElement={(el, displayText) => {
                   const isSelected = el.id === selectedId;
                   const canResize = el.type !== 'image';
-                  const activeResize = resizeDraft && resizeDraft.id === el.id ? resizeDraft : null;
-                  const box = activeResize ?? el;
-                  const renderedEl = activeResize ? { ...el, ...activeResize } : el;
+                  const isTriangle = el.type === 'shape' && el.shapeKind === 'triangle';
+                  const activePatch =
+                    elementDraft && elementDraft.id === el.id ? elementDraft.patch : null;
+                  const renderedEl = activePatch ? { ...el, ...activePatch } : el;
+                  const box = renderedEl;
                   const rotation = el.rotation ?? 0;
+                  const apexPct = Math.max(0, Math.min(100, renderedEl.triangleApex ?? 50));
                   const isBottomWhileMultiple =
                     badgeConfig.elements.length > 1 && el.zIndex < badgeConfig.elements.length;
                   const placeTagBelow = box.y < 28 * invZoom;
@@ -779,7 +785,7 @@ export default function Step2({
                       const dy = (ev.clientY - startY) / zoom;
                       latest = computeRotatedResize(start, rotation, dir, dx, dy);
                       moved = true;
-                      setResizeDraft({ id: el.id, ...latest });
+                      setElementDraft({ id: el.id, patch: latest });
                     };
 
                     const cleanup = () => {
@@ -791,13 +797,63 @@ export default function Step2({
 
                     const onUp = () => {
                       cleanup();
-                      setResizeDraft(null);
+                      setElementDraft(null);
                       if (moved) handleUpdateElement(el.id, latest);
                     };
 
                     const onCancel = () => {
                       cleanup();
-                      setResizeDraft(null);
+                      setElementDraft(null);
+                    };
+
+                    resizeCleanupRef.current = cleanup;
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                    window.addEventListener('pointercancel', onCancel);
+                  };
+
+                  const startApexDrag = (e: React.PointerEvent) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    resizeCleanupRef.current?.();
+                    setSelectedId(el.id);
+
+                    const startApex = Math.max(0, Math.min(100, el.triangleApex ?? 50));
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+                    const zoom = effectiveZoom;
+                    const width = Math.max(4, el.width);
+                    const rad = (rotation * Math.PI) / 180;
+                    const cos = Math.cos(rad);
+                    const sin = Math.sin(rad);
+                    let latest = startApex;
+                    let moved = false;
+
+                    const onMove = (ev: PointerEvent) => {
+                      const dx = (ev.clientX - startX) / zoom;
+                      const dy = (ev.clientY - startY) / zoom;
+                      const du = dx * cos + dy * sin;
+                      latest = Math.max(0, Math.min(100, Math.round(startApex + (du / width) * 100)));
+                      moved = true;
+                      setElementDraft({ id: el.id, patch: { triangleApex: latest } });
+                    };
+
+                    const cleanup = () => {
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', onUp);
+                      window.removeEventListener('pointercancel', onCancel);
+                      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
+                    };
+
+                    const onUp = () => {
+                      cleanup();
+                      setElementDraft(null);
+                      if (moved) handleUpdateElement(el.id, { triangleApex: latest });
+                    };
+
+                    const onCancel = () => {
+                      cleanup();
+                      setElementDraft(null);
                     };
 
                     resizeCleanupRef.current = cleanup;
@@ -1034,6 +1090,41 @@ export default function Step2({
                                     />
                                   </div>
                                 ))}
+
+                                {isTriangle && (
+                                  <div
+                                    data-triangle-apex-handle
+                                    title={`拖曳調整頂點位置 (${apexPct}%)`}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onTouchStart={(e) => e.stopPropagation()}
+                                    onPointerDown={startApexDrag}
+                                    className="absolute flex items-center justify-center"
+                                    style={{
+                                      left: `${apexPct}%`,
+                                      top: `${Math.min(8 * invZoom, box.height * 0.25)}px`,
+                                      width: `${16 * invZoom}px`,
+                                      height: `${16 * invZoom}px`,
+                                      transform: 'translate(-50%, -50%)',
+                                      zIndex: 3,
+                                      cursor: getRotatedResizeCursor('right', rotation),
+                                      touchAction: 'none',
+                                    }}
+                                  >
+                                    <span
+                                      aria-hidden="true"
+                                      className="pointer-events-none block shadow-sm"
+                                      style={{
+                                        width: `${8.5 * invZoom}px`,
+                                        height: `${8.5 * invZoom}px`,
+                                        backgroundColor: '#f59e0b',
+                                        border: `${borderW}px solid #ffffff`,
+                                        borderRadius: `${1.5 * invZoom}px`,
+                                        transform: 'rotate(45deg)',
+                                        boxSizing: 'border-box',
+                                      }}
+                                    />
+                                  </div>
+                                )}
                               </>
                             )}
                           </>

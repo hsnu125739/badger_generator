@@ -180,6 +180,7 @@ export default function Step2Inspector({
   onStepChange,
 }: Props) {
   const lastPatternEditRef = useRef<{ key: string; at: number; after: BadgeConfig } | null>(null);
+  const activeSliderDragRef = useRef<{ key: string; pushed: boolean } | null>(null);
   const badgePxWidth = badgeConfig.width * SCALE;
   const badgePxHeight = badgeConfig.height * SCALE;
 
@@ -278,6 +279,54 @@ export default function Step2Inspector({
     if (coalesceKey && nextSnapshot) {
       lastPatternEditRef.current = { key: coalesceKey, at: now, after: nextSnapshot };
     } else {
+      lastPatternEditRef.current = null;
+    }
+  };
+
+  const updateElementCoalesced = (
+    id: string,
+    updates: Partial<BadgeElement>,
+    coalesceKey: string,
+  ) => {
+    const now = Date.now();
+    const drag = activeSliderDragRef.current;
+    const inActiveDrag = drag !== null && drag.key === coalesceKey;
+    const last = lastPatternEditRef.current;
+    const canCoalesce = inActiveDrag
+      ? drag.pushed
+      : last !== null &&
+        last.key === coalesceKey &&
+        last.after === badgeConfig &&
+        now - last.at < 600;
+    let nextSnapshot: BadgeConfig | null = null;
+    onCommitBadgeConfig(
+      (prev) => {
+        const target = prev.elements.find((el) => el.id === id);
+        if (!target) return prev;
+        const changed = (Object.keys(updates) as (keyof BadgeElement)[]).some(
+          (key) => target[key] !== updates[key],
+        );
+        if (!changed) return prev;
+        nextSnapshot = {
+          ...prev,
+          elements: prev.elements.map((el) => (el.id === id ? { ...el, ...updates } : el)),
+        };
+        return nextSnapshot;
+      },
+      undefined,
+      canCoalesce,
+    );
+    if (nextSnapshot) {
+      if (inActiveDrag) drag.pushed = true;
+      lastPatternEditRef.current = { key: coalesceKey, at: now, after: nextSnapshot };
+    }
+  };
+
+  const endSliderDrag = (key: string) => {
+    if (activeSliderDragRef.current?.key === key) {
+      activeSliderDragRef.current = null;
+    }
+    if (lastPatternEditRef.current?.key === key) {
       lastPatternEditRef.current = null;
     }
   };
@@ -1329,13 +1378,26 @@ export default function Step2Inspector({
                       max={maxScale}
                       step="0.01"
                       value={Math.min(currentScale, maxScale)}
+                      onPointerDown={() => {
+                        activeSliderDragRef.current = {
+                          key: `img-scale:${selectedElement.id}`,
+                          pushed: false,
+                        };
+                      }}
+                      onPointerUp={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
+                      onPointerCancel={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
+                      onBlur={() => endSliderDrag(`img-scale:${selectedElement.id}`)}
                       onChange={(e) => {
                         const newScale = parseFloat(e.target.value);
-                        onUpdateElement(selectedElement.id, {
-                          scale: newScale,
-                          width: origW * newScale,
-                          height: origH * newScale,
-                        });
+                        updateElementCoalesced(
+                          selectedElement.id,
+                          {
+                            scale: newScale,
+                            width: origW * newScale,
+                            height: origH * newScale,
+                          },
+                          `img-scale:${selectedElement.id}`,
+                        );
                       }}
                       className="w-full accent-indigo-600"
                     />
@@ -1471,6 +1533,55 @@ export default function Step2Inspector({
                           onUpdateElement(selectedElement.id, { borderRadius: val })
                         }
                         className="w-full h-9 border border-slate-300 rounded-lg px-2.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                      />
+                    </div>
+                  )}
+
+                  {kind === 'triangle' && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="shape-tri-apex" className="text-xs text-slate-500">
+                          頂點位置 (%)
+                        </label>
+                        <NumberInput
+                          id="shape-tri-apex"
+                          min={0}
+                          max={100}
+                          value={selectedElement.triangleApex ?? 50}
+                          onChange={(val) =>
+                            updateElementCoalesced(
+                              selectedElement.id,
+                              { triangleApex: val },
+                              `tri-apex:${selectedElement.id}`,
+                            )
+                          }
+                          className="w-16 h-7 border border-slate-300 rounded-md px-1.5 text-xs text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                        />
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="100"
+                        step="1"
+                        aria-label="三角形頂點位置滑桿"
+                        value={selectedElement.triangleApex ?? 50}
+                        onPointerDown={() => {
+                          activeSliderDragRef.current = {
+                            key: `tri-apex:${selectedElement.id}`,
+                            pushed: false,
+                          };
+                        }}
+                        onPointerUp={() => endSliderDrag(`tri-apex:${selectedElement.id}`)}
+                        onPointerCancel={() => endSliderDrag(`tri-apex:${selectedElement.id}`)}
+                        onBlur={() => endSliderDrag(`tri-apex:${selectedElement.id}`)}
+                        onChange={(e) =>
+                          updateElementCoalesced(
+                            selectedElement.id,
+                            { triangleApex: Number(e.target.value) },
+                            `tri-apex:${selectedElement.id}`,
+                          )
+                        }
+                        className="w-full accent-amber-500"
                       />
                     </div>
                   )}
@@ -1649,7 +1760,13 @@ export default function Step2Inspector({
                     max={180}
                     step={1}
                     value={selectedElement.rotation ?? 0}
-                    onChange={(val) => onUpdateElement(selectedElement.id, { rotation: val })}
+                    onChange={(val) =>
+                      updateElementCoalesced(
+                        selectedElement.id,
+                        { rotation: val },
+                        `rot:${selectedElement.id}`,
+                      )
+                    }
                     className="w-16 h-7 border border-slate-300 rounded-md px-1.5 text-xs text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                   />
                 </div>
@@ -1660,8 +1777,21 @@ export default function Step2Inspector({
                   step="1"
                   aria-label="旋轉角度滑桿"
                   value={selectedElement.rotation ?? 0}
+                  onPointerDown={() => {
+                    activeSliderDragRef.current = {
+                      key: `rot:${selectedElement.id}`,
+                      pushed: false,
+                    };
+                  }}
+                  onPointerUp={() => endSliderDrag(`rot:${selectedElement.id}`)}
+                  onPointerCancel={() => endSliderDrag(`rot:${selectedElement.id}`)}
+                  onBlur={() => endSliderDrag(`rot:${selectedElement.id}`)}
                   onChange={(e) =>
-                    onUpdateElement(selectedElement.id, { rotation: Number(e.target.value) })
+                    updateElementCoalesced(
+                      selectedElement.id,
+                      { rotation: Number(e.target.value) },
+                      `rot:${selectedElement.id}`,
+                    )
                   }
                   className="w-full accent-indigo-600"
                 />
@@ -1670,7 +1800,10 @@ export default function Step2Inspector({
                     <button
                       key={deg}
                       type="button"
-                      onClick={() => onUpdateElement(selectedElement.id, { rotation: deg })}
+                      onClick={() => {
+                        lastPatternEditRef.current = null;
+                        onUpdateElement(selectedElement.id, { rotation: deg });
+                      }}
                       className={`py-1 rounded-md border text-[11px] tabular-nums cursor-pointer transition-colors ${
                         (selectedElement.rotation ?? 0) === deg
                           ? 'bg-indigo-50 border-indigo-300 text-indigo-700 font-medium'
