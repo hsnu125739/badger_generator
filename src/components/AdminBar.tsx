@@ -39,6 +39,7 @@ interface Props {
   step: 1 | 2 | 3;
   badgeConfig: BadgeConfig;
   catalog: CatalogData;
+  catalogLoading?: boolean;
   dirty: boolean;
   editingTarget: AdminEditTarget;
   onChangeEditingTarget: (next: AdminEditTarget) => void;
@@ -122,6 +123,7 @@ export default function AdminBar({
   step,
   badgeConfig,
   catalog,
+  catalogLoading = false,
   dirty,
   editingTarget,
   onChangeEditingTarget,
@@ -321,7 +323,7 @@ export default function AdminBar({
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           <button
             type="button"
-            disabled={publishing}
+            disabled={publishing || catalogLoading}
             onClick={() => void handlePublish()}
             className="inline-flex items-center gap-1 px-2.5 h-7 rounded-md bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-semibold cursor-pointer shadow-xs"
           >

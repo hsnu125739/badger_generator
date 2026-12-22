@@ -29,6 +29,7 @@ interface Props {
   state: AppState;
   updateState: UpdateStateFn;
   templates: CatalogTemplate[];
+  templatesLoading?: boolean;
   isAdminMode?: boolean;
   onAdminNewTemplate?: () => void;
   onAdminEditTemplate?: (tpl: CatalogTemplate) => void;
@@ -113,6 +114,7 @@ export default function Step1({
   state,
   updateState,
   templates,
+  templatesLoading = false,
   isAdminMode = false,
   onAdminNewTemplate,
   onAdminEditTemplate,
@@ -196,7 +198,7 @@ export default function Step1({
     const ro = new ResizeObserver(syncScrollState);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [syncScrollState, hasExistingDesign]);
+  }, [syncScrollState, hasExistingDesign, templates.length, templatesLoading]);
 
   const scrollTemplates = (dir: -1 | 1) => {
     templateRowRef.current?.scrollBy({ left: dir * 280, behavior: 'smooth' });
@@ -870,7 +872,19 @@ export default function Step1({
                   </div>
                 </button>
 
-                {templates.map((tpl, idx) => (
+                {templatesLoading
+                  ? Array.from({ length: 4 }, (_, i) => (
+                      <div
+                        key={`tpl-skeleton-${i}`}
+                        aria-hidden="true"
+                        className="shrink-0 w-[124px] rounded-xl border border-slate-200 bg-white p-2 flex flex-col items-center gap-1.5"
+                      >
+                        <div className="w-[100px] h-[64px] rounded bg-slate-100 animate-pulse" />
+                        <div className="w-16 h-3 rounded bg-slate-100 animate-pulse" />
+                        <div className="w-12 h-2.5 rounded bg-slate-100 animate-pulse" />
+                      </div>
+                    ))
+                  : templates.map((tpl, idx) => (
                   <div key={tpl.id} className="relative shrink-0 flex flex-col">
                     <button
                       type="button"
@@ -940,7 +954,7 @@ export default function Step1({
                   </div>
                 ))}
 
-                {isAdminMode && (
+                {isAdminMode && !templatesLoading && (
                   <button
                     type="button"
                     onClick={() => onAdminNewTemplate?.()}

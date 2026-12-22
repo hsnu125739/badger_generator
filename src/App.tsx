@@ -90,15 +90,14 @@ export default function App() {
   );
   const [customFonts, setCustomFonts] = useState<FontOption[]>([]);
   const [isAdminMode, setIsAdminMode] = useState(readIsAdminParam);
-  const [catalog, setCatalog] = useState<CatalogData>(() => {
-    if (readIsAdminParam()) {
-      return loadCatalogDraft() ?? buildDefaultCatalog();
-    }
-    return buildDefaultCatalog();
-  });
-  const [catalogDirty, setCatalogDirty] = useState(() =>
-    readIsAdminParam() ? loadCatalogDraft() !== null : false,
+  const [initialAdminDraft] = useState<CatalogData | null>(() =>
+    readIsAdminParam() ? loadCatalogDraft() : null,
   );
+  const [catalog, setCatalog] = useState<CatalogData>(
+    () => initialAdminDraft ?? { version: 1, templates: [], shapeDecos: [] },
+  );
+  const [catalogLoading, setCatalogLoading] = useState(() => initialAdminDraft === null);
+  const [catalogDirty, setCatalogDirty] = useState(() => initialAdminDraft !== null);
   const [editingTarget, setEditingTarget] = useState<AdminEditTarget>(null);
   const [state, setState] = useState<AppState>({
     step: 1,
@@ -120,9 +119,15 @@ export default function App() {
   // 啟動時非同步載入正式 catalog.json（管理模式若已有本機未發布草稿則保留草稿）
   useEffect(() => {
     let active = true;
-    if (isAdminMode && loadCatalogDraft() !== null) return;
+    if (isAdminMode && loadCatalogDraft() !== null) {
+      setCatalogLoading(false);
+      return;
+    }
+    setCatalogLoading(true);
     void fetchRemoteCatalog(isAdminMode).then((loaded) => {
-      if (active) setCatalog(loaded);
+      if (!active) return;
+      setCatalog(loaded);
+      setCatalogLoading(false);
     });
     return () => {
       active = false;
@@ -401,6 +406,7 @@ export default function App() {
           step={state.step}
           badgeConfig={state.badgeConfig}
           catalog={catalog}
+          catalogLoading={catalogLoading}
           dirty={catalogDirty}
           editingTarget={editingTarget}
           onChangeEditingTarget={setEditingTarget}
@@ -449,6 +455,7 @@ export default function App() {
             state={state}
             updateState={updateState}
             templates={catalog.templates}
+            templatesLoading={catalogLoading}
             isAdminMode={isAdminMode}
             onAdminNewTemplate={handleAdminNewTemplate}
             onAdminEditTemplate={handleAdminEditTemplate}
