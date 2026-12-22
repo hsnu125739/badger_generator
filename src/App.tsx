@@ -50,6 +50,7 @@ function loadSavedTemplate(): {
 export default function App() {
   const [initial] = useState(loadSavedTemplate);
   const skipInitialSaveRef = useRef(initial.loadFailed);
+  const isPopStateRef = useRef(false);
   const [storageWarning, setStorageWarning] = useState<string | null>(
     initial.loadFailed ? '偵測到本機暫存資料損毀，已改用空白版型（重新編輯後會覆寫暫存）。' : null,
   );
@@ -108,6 +109,42 @@ export default function App() {
     if (state.step === 1 || !fontSignature) return;
     void ensureFontsLoaded(fontSignature.split('\n'));
   }, [state.step, fontSignature]);
+
+  // 同步瀏覽器上一頁／下一頁與步驟切換（使用 history.state，不改寫網址以相容 GitHub Pages 子路徑）
+  useEffect(() => {
+    window.history.replaceState({ badgeStep: 1 }, '');
+    const onPopState = (e: PopStateEvent) => {
+      const target = (e.state as { badgeStep?: unknown } | null)?.badgeStep;
+      const nextStep: 1 | 2 | 3 = target === 2 || target === 3 ? target : 1;
+      isPopStateRef.current = true;
+      setState((prev) => (prev.step === nextStep ? prev : { ...prev, step: nextStep }));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (isPopStateRef.current) {
+      isPopStateRef.current = false;
+      return;
+    }
+    const current = (window.history.state as { badgeStep?: unknown } | null)?.badgeStep;
+    if (current !== state.step) {
+      window.history.pushState({ badgeStep: state.step }, '');
+    }
+  }, [state.step]);
+
+  // 已有未暫存名單或正在編輯／預覽時，關閉或重整分頁前跳出瀏覽器原生警告
+  const shouldWarnLeave = state.excelData.length > 0 || state.step > 1;
+  useEffect(() => {
+    if (!shouldWarnLeave) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [shouldWarnLeave]);
 
   const steps: { num: 1 | 2 | 3; label: string }[] = [
     { num: 1, label: '匯入資料' },
