@@ -1,4 +1,12 @@
 {
   "version": 1,
-  "images": []
+  "images": [
+    {
+      "id": "img-f78651eb8deb",
+      "label": "在基督裡_藍色logo",
+      "file": "img-f78651eb8deb.png",
+      "width": 225,
+      "height": 225
+    }
+  ]
 }
