@@ -23,5 +23,13 @@
       "height": 225
     }
   ],
-  "backgrounds": []
+  "backgrounds": [
+    {
+      "id": "bg-0266e28707a1",
+      "label": "線條背景1",
+      "file": "bg-0266e28707a1.jpg",
+      "width": 1350,
+      "height": 810
+    }
+  ]
 }
