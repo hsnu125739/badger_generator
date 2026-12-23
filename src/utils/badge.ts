@@ -136,12 +136,10 @@ export const PAGE_SIZES: Record<PageSizeKey, { width: number; height: number }> 
 
 /** 常見名牌尺寸快捷預設 (mm) */
 export const BADGE_PRESETS = [
-  { label: '標準名片 (90×54)', width: 90, height: 54 },
-  { label: '證件卡 CR80 (85.6×54)', width: 85.6, height: 54 },
-  { label: '活動識別證 (100×70)', width: 100, height: 70 },
-  { label: 'A7 胸牌 (105×74)', width: 105, height: 74 },
+  { label: '名片 (90×54)', width: 90, height: 54 },
+  { label: '識別證 (100×70)', width: 100, height: 70 },
   { label: '直式識別證 (70×100)', width: 70, height: 100 },
-  { label: 'A6 大會證 (105×148)', width: 105, height: 148 },
+  { label: '桌牌 (180×130)', width: 180, height: 130 },
 ] as const;
 
 /** 跨裝置字型選項（含 Windows / macOS / Linux 回退堆疊） */
@@ -289,10 +287,16 @@ export function getBackgroundStyles(badgeConfig: BadgeConfig): {
   backgroundSize?: string;
   backgroundRepeat?: string;
   backgroundPosition?: string;
+  transform?: string;
 } {
   if (!badgeConfig.backgroundImage) {
     return { backgroundImage: 'none' };
   }
+
+  const flip =
+    badgeConfig.bgFlipX || badgeConfig.bgFlipY
+      ? { transform: `scale(${badgeConfig.bgFlipX ? -1 : 1}, ${badgeConfig.bgFlipY ? -1 : 1})` }
+      : {};
 
   const mode = badgeConfig.backgroundMode;
   const scale = badgeConfig.backgroundScale ?? 100;
@@ -307,6 +311,7 @@ export function getBackgroundStyles(badgeConfig: BadgeConfig): {
       backgroundSize: '100% 100%',
       backgroundRepeat: 'no-repeat',
       backgroundPosition: '0 0',
+      ...flip,
     };
   }
   if (mode === 'repeat') {
@@ -315,6 +320,7 @@ export function getBackgroundStyles(badgeConfig: BadgeConfig): {
       backgroundSize: `${scaledWPx}px ${scaledHPx}px`,
       backgroundRepeat: 'repeat',
       backgroundPosition: badgeConfig.backgroundPosition || 'left top',
+      ...flip,
     };
   }
   return {
@@ -322,6 +328,7 @@ export function getBackgroundStyles(badgeConfig: BadgeConfig): {
     backgroundSize: `${scaledWPx}px ${scaledHPx}px`,
     backgroundRepeat: 'no-repeat',
     backgroundPosition: `${(badgeConfig.backgroundX ?? 0) * SCALE}px ${(badgeConfig.backgroundY ?? 0) * SCALE}px`,
+    ...flip,
   };
 }
 
@@ -875,12 +882,19 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
     typeof bc.backgroundImage === 'string' && bc.backgroundImage !== ''
       ? bc.backgroundImage
       : null;
+  const bgImageName =
+    !bgPattern && typeof bc.bgImageName === 'string' && bc.bgImageName.trim() !== ''
+      ? bc.bgImageName.trim()
+      : undefined;
   const badgeConfig: BadgeConfig = {
     width: bc.width,
     height: bc.height,
     backgroundImage:
       rawBgImage ?? (bgPattern ? buildBackgroundSvg(bgPattern, bc.width, bc.height) : null),
+    ...(bgImageName ? { bgImageName } : {}),
     ...(bgPattern ? { bgPattern } : {}),
+    ...(bc.bgFlipX === true ? { bgFlipX: true } : {}),
+    ...(bc.bgFlipY === true ? { bgFlipY: true } : {}),
     bgOpacity: isFiniteNum(bc.bgOpacity) ? Math.max(0, Math.min(100, bc.bgOpacity)) : 100,
     bgOriginalWidth:
       isFiniteNum(bc.bgOriginalWidth) && bc.bgOriginalWidth > 0 ? bc.bgOriginalWidth : undefined,

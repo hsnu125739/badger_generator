@@ -84,7 +84,10 @@ export interface BadgeConfig {
   width: number; // mm
   height: number; // mm
   backgroundImage: string | null;
+  bgImageName?: string; // 背景圖片顯示名稱（上傳檔名或內建背景名稱，套用樣式或移除背景時清除）
   bgPattern?: BgPatternConfig; // 內建樣式背景參數（上傳自訂圖片或移除背景時清除）
+  bgFlipX?: boolean; // 背景水平（左右）翻轉
+  bgFlipY?: boolean; // 背景垂直（上下）翻轉
   bgOpacity: number; // 0-100
   bgOriginalWidth?: number; // mm
   bgOriginalHeight?: number; // mm

@@ -32,6 +32,8 @@ import {
   ChevronRight,
   RefreshCw,
   Loader2,
+  FlipHorizontal2,
+  FlipVertical2,
 } from 'lucide-react';
 import type {
   BadgeConfig,
@@ -263,9 +265,12 @@ export default function Step2Inspector({
 
   useEffect(() => () => sheetDragCleanupRef.current?.(), []);
 
-  // 首次展開「內建背景圖片」才按需載入 ./images/index.json（首頁與步驟 2 初始載入零負擔）
+  const needsBgLibraryLookup =
+    !badgeConfig.bgPattern && Boolean(badgeConfig.backgroundImage?.startsWith('./images/bg-'));
+
+  // 首次展開「內建背景圖片」（或畫布已套用內建背景圖需解析名稱）才按需載入 ./images/index.json
   useEffect(() => {
-    if (!bgImagesOpen || bgLibraryImages !== null) return;
+    if ((!bgImagesOpen && !needsBgLibraryLookup) || bgLibraryImages !== null) return;
     let active = true;
     setBgLibraryLoading(true);
     setBgLibraryError(null);
@@ -280,7 +285,15 @@ export default function Step2Inspector({
     return () => {
       active = false;
     };
-  }, [bgImagesOpen, bgLibraryImages, isAdminMode]);
+  }, [bgImagesOpen, needsBgLibraryLookup, bgLibraryImages, isAdminMode]);
+
+  const activeBgImageLabel = useMemo(() => {
+    if (!badgeConfig.backgroundImage || badgeConfig.bgPattern) return '';
+    const matched = bgLibraryImages?.find(
+      (item) => getLibraryImageUrl(item.file) === badgeConfig.backgroundImage,
+    );
+    return matched?.label || badgeConfig.bgImageName || '自訂圖片';
+  }, [badgeConfig.backgroundImage, badgeConfig.bgPattern, badgeConfig.bgImageName, bgLibraryImages]);
 
   useEffect(() => {
     const clearAll = () => endSliderDrag();
@@ -434,6 +447,9 @@ export default function Step2Inspector({
       ...prev,
       bgPattern: pattern,
       backgroundImage: dataUrl,
+      bgImageName: undefined,
+      bgFlipX: undefined,
+      bgFlipY: undefined,
       backgroundMode: 'stretch',
       backgroundScale: 100,
       backgroundPosition: 'left top',
@@ -611,10 +627,14 @@ export default function Step2Inspector({
     if (!file) return;
     try {
       const { dataUrl, width, height } = await readImageFile(file);
+      const imageName = file.name.replace(/\.[^.]+$/, '').trim() || file.name;
       onCommitBadgeConfig((prev) => ({
         ...prev,
         backgroundImage: dataUrl,
+        bgImageName: imageName,
         bgPattern: undefined,
+        bgFlipX: undefined,
+        bgFlipY: undefined,
         backgroundMode: 'stretch',
         bgOpacity: 100,
         backgroundScale: 100,
@@ -636,7 +656,10 @@ export default function Step2Inspector({
     onCommitBadgeConfig((prev) => ({
       ...prev,
       backgroundImage: getLibraryImageUrl(item.file),
+      bgImageName: item.label,
       bgPattern: undefined,
+      bgFlipX: undefined,
+      bgFlipY: undefined,
       backgroundMode: 'stretch',
       bgOpacity: 100,
       backgroundScale: 100,
@@ -973,29 +996,82 @@ export default function Step2Inspector({
 
             {/* 背景圖片與樣式參數 */}
             <div className="pt-2 border-t border-gray-100 space-y-3">
-              <span className="block font-semibold text-gray-700 text-sm">背景圖片</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-gray-700 text-sm">背景圖片</span>
+                {badgeConfig.backgroundImage && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(badgeConfig.bgFlipX)}
+                      onClick={() =>
+                        onCommitBadgeConfig((prev) => ({
+                          ...prev,
+                          bgFlipX: prev.bgFlipX ? undefined : true,
+                        }))
+                      }
+                      title="背景左右翻轉"
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                        badgeConfig.bgFlipX
+                          ? 'border-indigo-400 bg-indigo-50 text-indigo-700'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:border-slate-300'
+                      }`}
+                    >
+                      <FlipHorizontal2 size={12} />
+                      <span>左右翻轉</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(badgeConfig.bgFlipY)}
+                      onClick={() =>
+                        onCommitBadgeConfig((prev) => ({
+                          ...prev,
+                          bgFlipY: prev.bgFlipY ? undefined : true,
+                        }))
+                      }
+                      title="背景上下翻轉"
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                        badgeConfig.bgFlipY
+                          ? 'border-indigo-400 bg-indigo-50 text-indigo-700'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:border-slate-300'
+                      }`}
+                    >
+                      <FlipVertical2 size={12} />
+                      <span>上下翻轉</span>
+                    </button>
+                  </div>
+                )}
+              </div>
               {badgeConfig.backgroundImage ? (
                 <div className="space-y-3">
                   <div className="space-y-1.5">
                     <div
                       role="img"
                       aria-label="背景預覽"
-                      className="w-full h-24 rounded border border-gray-200 bg-white"
-                      style={{
-                        backgroundImage: `url("${resolveImageUrl(badgeConfig.backgroundImage)}")`,
-                        backgroundSize: badgeConfig.bgPattern
-                          ? '100% 100%'
-                          : badgeConfig.backgroundMode === 'repeat'
-                            ? '16px 16px'
-                            : 'contain',
-                        backgroundRepeat:
-                          !badgeConfig.bgPattern && badgeConfig.backgroundMode === 'repeat'
-                            ? 'repeat'
-                            : 'no-repeat',
-                        backgroundPosition: 'center center',
-                      }}
-                    />
-                    <div className="flex items-center justify-between">
+                      className="w-full h-24 rounded border border-gray-200 bg-white overflow-hidden"
+                    >
+                      <div
+                        className="w-full h-full"
+                        style={{
+                          backgroundImage: `url("${resolveImageUrl(badgeConfig.backgroundImage)}")`,
+                          backgroundSize: badgeConfig.bgPattern
+                            ? '100% 100%'
+                            : badgeConfig.backgroundMode === 'repeat'
+                              ? '16px 16px'
+                              : 'contain',
+                          backgroundRepeat:
+                            !badgeConfig.bgPattern && badgeConfig.backgroundMode === 'repeat'
+                              ? 'repeat'
+                              : 'no-repeat',
+                          backgroundPosition: 'center center',
+                          ...(badgeConfig.bgFlipX || badgeConfig.bgFlipY
+                            ? {
+                                transform: `scale(${badgeConfig.bgFlipX ? -1 : 1}, ${badgeConfig.bgFlipY ? -1 : 1})`,
+                              }
+                            : {}),
+                        }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
                         onClick={() => {
@@ -1003,17 +1079,27 @@ export default function Step2Inspector({
                           onCommitBadgeConfig((prev) => ({
                             ...prev,
                             backgroundImage: null,
+                            bgImageName: undefined,
                             bgPattern: undefined,
+                            bgFlipX: undefined,
+                            bgFlipY: undefined,
                           }));
                         }}
-                        className="text-xs text-red-600 hover:text-red-800 cursor-pointer"
+                        className="text-xs text-red-600 hover:text-red-800 cursor-pointer shrink-0"
                       >
                         移除背景
                       </button>
-                      {badgeConfig.bgPattern && (
-                        <span className="text-[11px] text-slate-500">
+                      {badgeConfig.bgPattern ? (
+                        <span className="text-[11px] text-slate-500 truncate">
                           樣式：
                           {BG_TEXTURE_PRESETS.find((p) => p.id === badgeConfig.bgPattern?.id)?.label}
+                        </span>
+                      ) : (
+                        <span
+                          className="text-[11px] text-slate-500 truncate"
+                          title={activeBgImageLabel}
+                        >
+                          圖片：{activeBgImageLabel}
                         </span>
                       )}
                     </div>

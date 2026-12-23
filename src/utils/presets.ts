@@ -263,8 +263,8 @@ export const STARTER_TEMPLATES: StarterTemplateMeta[] = [
   { id: 'business', label: '企業極簡名片', sizeLabel: '90×54 mm', width: 90, height: 54 },
   { id: 'volunteer', label: '活動工作證', sizeLabel: '70×100 mm', width: 70, height: 100 },
   { id: 'classic', label: '文青典雅證件', sizeLabel: '100×70 mm', width: 100, height: 70 },
-  { id: 'wave-badge', label: '活力波浪胸牌', sizeLabel: '105×74 mm', width: 105, height: 74 },
-  { id: 'tent-card', label: '對折立式桌牌', sizeLabel: '100×70 mm', width: 100, height: 70 },
+  { id: 'wave-badge', label: '活力波浪胸牌', sizeLabel: '100×70 mm', width: 100, height: 70 },
+  { id: 'tent-card', label: '對折立式桌牌', sizeLabel: '180×130 mm', width: 180, height: 130 },
 ];
 
 /** 供第一步模板縮圖預覽使用的示範資料（模板本體仍維持 data 欄位型別） */
@@ -445,8 +445,8 @@ export function buildStarterTemplate(
   }
 
   if (id === 'wave-badge') {
-    const wMm = 105;
-    const hMm = 74;
+    const wMm = 100;
+    const hMm = 70;
     const w = wMm * SCALE;
     const h = hMm * SCALE;
     const name = dataField(c.name);
@@ -461,20 +461,20 @@ export function buildStarterTemplate(
       backgroundImage: buildBackgroundSvg(bgPattern, wMm, hMm),
       bgOpacity: 60,
       elements: normalizeZOrder([
-        makeShape('wave', { x: -12, y: h - 104, width: w + 24, height: 68, fillColor: colorWithAlpha(themeColor, 0.28), waveCount: 3, waveFill: true, content: '後層波浪' }),
-        makeShape('wave', { x: -12, y: h - 90, width: w + 24, height: 54, fillColor: themeColor, waveCount: 2, waveFill: true, content: '前層波浪' }),
-        makeShape('rect', { x: -12, y: h - 40, width: w + 24, height: 44, fillColor: themeColor, content: '底部色帶' }),
-        makeText('text', 'WELCOME', { x: 28, y: 24, width: w - 56, height: 24, fontSize: 14, fontFamily: f, fontWeight: 'bold', letterSpacing: 3, textAlign: 'center', color: themeColor }),
-        makeText(name.type, name.content, { x: 28, y: 70, width: w - 56, height: 62, fontSize: 44, fontFamily: f, fontWeight: 'bold', letterSpacing: 4, textAlign: 'center', color: '#0f172a' }),
-        makeText(org.type, org.content, { x: 28, y: 142, width: w - 56, height: 28, fontSize: 16, fontFamily: f, textAlign: 'center', color: '#334155' }),
-        makeText(title.type, title.content, { x: 28, y: h - 32, width: w - 56, height: 24, fontSize: 15, fontFamily: f, fontWeight: 'bold', letterSpacing: 1.5, textAlign: 'center', color: '#ffffff' }),
+        makeShape('wave', { x: -12, y: h - 100, width: w + 24, height: 64, fillColor: colorWithAlpha(themeColor, 0.28), waveCount: 3, waveFill: true, content: '後層波浪' }),
+        makeShape('wave', { x: -12, y: h - 87, width: w + 24, height: 52, fillColor: themeColor, waveCount: 2, waveFill: true, content: '前層波浪' }),
+        makeShape('rect', { x: -6, y: h - 38, width: w + 12, height: 38, fillColor: themeColor, content: '底部色帶' }),
+        makeText('text', 'WELCOME', { x: 28, y: 22, width: w - 56, height: 24, fontSize: 14, fontFamily: f, fontWeight: 'bold', letterSpacing: 3, textAlign: 'center', color: themeColor }),
+        makeText(name.type, name.content, { x: 28, y: 64, width: w - 56, height: 60, fontSize: 42, fontFamily: f, fontWeight: 'bold', letterSpacing: 4, textAlign: 'center', color: '#0f172a' }),
+        makeText(org.type, org.content, { x: 28, y: 134, width: w - 56, height: 28, fontSize: 16, fontFamily: f, textAlign: 'center', color: '#334155' }),
+        makeText(title.type, title.content, { x: 28, y: h - 31, width: w - 56, height: 24, fontSize: 15, fontFamily: f, fontWeight: 'bold', letterSpacing: 1.5, textAlign: 'center', color: '#ffffff' }),
       ]),
     };
   }
 
   // tent-card：對折立式桌牌（上半部旋轉 180°）
-  const wMm = 100;
-  const hMm = 70;
+  const wMm = 180;
+  const hMm = 130;
   const w = wMm * SCALE;
   const h = hMm * SCALE;
   const name = dataField(c.name);
@@ -484,15 +484,15 @@ export function buildStarterTemplate(
     width: wMm,
     height: hMm,
     elements: normalizeZOrder([
-      makeShape('rect', { x: -4, y: -4, width: w + 8, height: 18, fillColor: themeColor, content: '上緣色條' }),
-      makeShape('rect', { x: -4, y: h - 14, width: w + 8, height: 18, fillColor: themeColor, content: '下緣色條' }),
+      makeShape('rect', { x: -4, y: -4, width: w + 8, height: 28, fillColor: themeColor, content: '上緣色條' }),
+      makeShape('rect', { x: -4, y: h - 24, width: w + 8, height: 28, fillColor: themeColor, content: '下緣色條' }),
       makeShape('line', { x: 0, y: h / 2 - 2, width: w, height: 4, strokeColor: '#94a3b8', strokeWidth: 1, strokeStyle: 'dashed', content: '對折虛線' }),
-      // 上半部（倒轉 180°，與下半部相對折線 y=140 鏡像對稱）
-      makeText(org.type, org.content, { x: 28, y: h / 2 - 48, width: w - 56, height: 24, fontSize: 14, fontFamily: f, textAlign: 'center', color: themeColor, rotation: 180 }),
-      makeText(name.type, name.content, { x: 28, y: h / 2 - 104, width: w - 56, height: 50, fontSize: 34, fontFamily: f, fontWeight: 'bold', letterSpacing: 3, textAlign: 'center', color: '#0f172a', rotation: 180 }),
+      // 上半部（倒轉 180°，與下半部相對折線 y=260 鏡像對稱）
+      makeText(org.type, org.content, { x: 48, y: h / 2 - 82, width: w - 96, height: 42, fontSize: 28, fontFamily: f, textAlign: 'center', color: themeColor, rotation: 180 }),
+      makeText(name.type, name.content, { x: 48, y: h / 2 - 192, width: w - 96, height: 96, fontSize: 76, fontFamily: f, fontWeight: 'bold', letterSpacing: 6, textAlign: 'center', color: '#0f172a', rotation: 180 }),
       // 下半部（正向）
-      makeText(org.type, org.content, { x: 28, y: h / 2 + 24, width: w - 56, height: 24, fontSize: 14, fontFamily: f, textAlign: 'center', color: themeColor }),
-      makeText(name.type, name.content, { x: 28, y: h / 2 + 54, width: w - 56, height: 50, fontSize: 34, fontFamily: f, fontWeight: 'bold', letterSpacing: 3, textAlign: 'center', color: '#0f172a' }),
+      makeText(org.type, org.content, { x: 48, y: h / 2 + 40, width: w - 96, height: 42, fontSize: 28, fontFamily: f, textAlign: 'center', color: themeColor }),
+      makeText(name.type, name.content, { x: 48, y: h / 2 + 96, width: w - 96, height: 96, fontSize: 76, fontFamily: f, fontWeight: 'bold', letterSpacing: 6, textAlign: 'center', color: '#0f172a' }),
     ]),
   };
 }

@@ -10,6 +10,7 @@ import {
   computeSnap,
   createBadgeElement,
   decodeCsvBuffer,
+  getBackgroundStyles,
   getCropMarkSegments,
   getRotatedResizeCursor,
   hexToOutputColor,
@@ -1444,5 +1445,23 @@ describe('常用圖片庫解析與預覽路徑', () => {
     assert.equal(resolveImageUrl(url), 'data:image/png;base64,AAA');
     // 非圖庫路徑不受影響
     assert.equal(resolveImageUrl('data:image/png;base64,BBB'), 'data:image/png;base64,BBB');
+  });
+
+  it('背景左右／上下翻轉於 getBackgroundStyles 與 parseTemplateJson 正確保留', () => {
+    const base = { ...INITIAL_BADGE_CONFIG, backgroundImage: './images/bg-1.png' };
+    assert.equal(getBackgroundStyles(base).transform, undefined);
+    assert.equal(getBackgroundStyles({ ...base, bgFlipX: true }).transform, 'scale(-1, 1)');
+    assert.equal(getBackgroundStyles({ ...base, bgFlipY: true }).transform, 'scale(1, -1)');
+    assert.equal(
+      getBackgroundStyles({ ...base, bgFlipX: true, bgFlipY: true }).transform,
+      'scale(-1, -1)',
+    );
+    const parsed = parseTemplateJson({
+      version: 1,
+      badgeConfig: { ...base, bgImageName: '藍紋', bgFlipX: true, bgFlipY: true },
+    });
+    assert.equal(parsed.badgeConfig.bgImageName, '藍紋');
+    assert.equal(parsed.badgeConfig.bgFlipX, true);
+    assert.equal(parsed.badgeConfig.bgFlipY, true);
   });
 });
