@@ -37,6 +37,69 @@
       "file": "bg-9427a9231bfe.jpg",
       "width": 1350,
       "height": 810
+    },
+    {
+      "id": "bg-01-navy",
+      "label": "深藍商務極簡",
+      "file": "bg-01-navy.png",
+      "width": 1800,
+      "height": 1080
+    },
+    {
+      "id": "bg-02-artisan",
+      "label": "溫潤職人手紙",
+      "file": "bg-02-artisan.png",
+      "width": 1800,
+      "height": 1080
+    },
+    {
+      "id": "bg-03-forest",
+      "label": "墨綠精品典雅",
+      "file": "bg-03-forest.png",
+      "width": 1800,
+      "height": 1080
+    },
+    {
+      "id": "bg-04-diagonal",
+      "label": "幾何斜切動感",
+      "file": "bg-04-diagonal.png",
+      "width": 1800,
+      "height": 1080
+    },
+    {
+      "id": "bg-06-botanical",
+      "label": "森系植感自然",
+      "file": "bg-06-botanical.png",
+      "width": 1800,
+      "height": 1080
+    },
+    {
+      "id": "bg-07-morandi-light",
+      "label": "柔霧莫蘭迪淺",
+      "file": "bg-07-morandi-light.png",
+      "width": 1800,
+      "height": 1080
+    },
+    {
+      "id": "bg-07-morandi-rose",
+      "label": "柔霧莫蘭迪粉",
+      "file": "bg-07-morandi-rose.png",
+      "width": 1800,
+      "height": 1080
+    },
+    {
+      "id": "bg-09-amber",
+      "label": "暖陽活力分割",
+      "file": "bg-09-amber.png",
+      "width": 1800,
+      "height": 1080
+    },
+    {
+      "id": "bg-10-bordeaux",
+      "label": "酒紅醇厚經典",
+      "file": "bg-10-bordeaux.png",
+      "width": 1800,
+      "height": 1080
     }
   ]
 }
