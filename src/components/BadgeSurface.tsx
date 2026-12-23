@@ -2,6 +2,7 @@ import React from 'react';
 import type { BadgeConfig, BadgeElement } from '../types.ts';
 import ElementContent from './ElementContent.tsx';
 import { SCALE, getBackgroundStyles } from '../utils/badge.ts';
+import { resolveImageUrl } from '../utils/imageLibrary.ts';
 
 interface Props {
   badgeConfig: BadgeConfig;
@@ -57,7 +58,10 @@ export default function BadgeSurface({
             pointerEvents: 'none',
             zIndex: 0,
             opacity: (badgeConfig.bgOpacity ?? 100) / 100,
-            ...getBackgroundStyles(badgeConfig),
+            ...getBackgroundStyles({
+              ...badgeConfig,
+              backgroundImage: resolveImageUrl(badgeConfig.backgroundImage) ?? null,
+            }),
           }}
         />
       )}

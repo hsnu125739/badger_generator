@@ -70,6 +70,7 @@ import {
   instantiateShapeDeco,
   isDecoMatchingSize,
 } from '../utils/catalog.ts';
+import { resolveImageUrl } from '../utils/imageLibrary.ts';
 
 function ShapeDecoThumb({ deco }: { deco: CatalogShapeDeco }) {
   const thumbConfig: BadgeConfig = {
@@ -818,7 +819,7 @@ export default function Step2Inspector({
                       aria-label="背景預覽"
                       className="w-full h-24 rounded border border-gray-200 bg-white"
                       style={{
-                        backgroundImage: `url("${badgeConfig.backgroundImage}")`,
+                        backgroundImage: `url("${resolveImageUrl(badgeConfig.backgroundImage)}")`,
                         backgroundSize: badgeConfig.bgPattern
                           ? '100% 100%'
                           : badgeConfig.backgroundMode === 'repeat'

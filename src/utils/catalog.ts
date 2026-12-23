@@ -6,6 +6,7 @@ import type {
   CatalogTemplate,
 } from '../types.ts';
 import { createId, normalizeZOrder, parseTemplateJson } from './badge.ts';
+import { registerRecentImagePreview } from './imageLibrary.ts';
 
 /**
  * 部署 gas/catalog.gs 後，將 GAS 網頁應用程式 URL 填入此處即可於 ?edit=true 免設定一鍵發布至 GitHub。
@@ -810,6 +811,45 @@ export async function fetchRemoteCatalog(
   return loadDefaultCatalog();
 }
 
+/** 收集即將送出的模板中所有非 bgPattern 的 data:image/...，供發布後登記 5 分鐘預覽快取 */
+function captureOutgoingTemplateDataImages(
+  templates: CatalogTemplate[],
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const tpl of templates) {
+    const cfg = tpl.badgeConfig;
+    if (!cfg.bgPattern && typeof cfg.backgroundImage === 'string' && cfg.backgroundImage.startsWith('data:image/')) {
+      map.set(`${tpl.id}::bg`, cfg.backgroundImage);
+    }
+    for (const el of cfg.elements) {
+      if (el.type === 'image' && typeof el.imageUrl === 'string' && el.imageUrl.startsWith('data:image/')) {
+        map.set(`${tpl.id}::el::${el.id}`, el.imageUrl);
+      }
+    }
+  }
+  return map;
+}
+
+function registerExtractedTemplatePreviews(
+  outgoing: Map<string, string>,
+  merged: CatalogData,
+): void {
+  if (outgoing.size === 0) return;
+  for (const tpl of merged.templates) {
+    const bgUrl = tpl.badgeConfig.backgroundImage;
+    if (typeof bgUrl === 'string' && bgUrl.startsWith('./images/')) {
+      const origBg = outgoing.get(`${tpl.id}::bg`);
+      if (origBg) registerRecentImagePreview(bgUrl.slice('./images/'.length), origBg);
+    }
+    for (const el of tpl.badgeConfig.elements) {
+      if (el.type === 'image' && typeof el.imageUrl === 'string' && el.imageUrl.startsWith('./images/')) {
+        const origEl = outgoing.get(`${tpl.id}::el::${el.id}`);
+        if (origEl) registerRecentImagePreview(el.imageUrl.slice('./images/'.length), origEl);
+      }
+    }
+  }
+}
+
 /** 透過 GAS 代理發布 catalog.json 至 GitHub（預設以增量 Patch 合併避免覆蓋他人，重設預設時採 replace） */
 export async function publishCatalogToGas(
   endpoint: string,
@@ -820,6 +860,11 @@ export async function publishCatalogToGas(
   if (!trimmed) {
     throw new Error('尚未設定 GAS 發布網址');
   }
+  const outgoingTemplates =
+    patch && patch.mode === 'patch'
+      ? [...patch.addTemplates, ...patch.updateTemplates]
+      : catalog.templates;
+  const outgoingDataImages = captureOutgoingTemplateDataImages(outgoingTemplates);
   const body =
     patch && patch.mode === 'patch'
       ? JSON.stringify({ mode: 'patch', patch })
@@ -868,6 +913,7 @@ export async function publishCatalogToGas(
   if (parsed.catalog !== undefined) {
     try {
       mergedCatalog = parseCatalogJson(parsed.catalog);
+      registerExtractedTemplatePreviews(outgoingDataImages, mergedCatalog);
     } catch {
       // 若回應目錄異常仍維持發布成功，僅不覆蓋前端狀態
     }

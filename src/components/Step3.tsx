@@ -24,6 +24,7 @@ import {
   type CropMarkSegment,
 } from '../utils/badge.ts';
 import { EXTENDED_FONT_OPTIONS, ensureFontsLoaded } from '../utils/fonts.ts';
+import { resolveImageUrl } from '../utils/imageLibrary.ts';
 
 interface Props {
   state: AppState;
@@ -152,7 +153,8 @@ function preloadBackgroundImage(
   timeoutMs = IMAGE_LOAD_TIMEOUT_MS,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (!url || signal?.aborted) return Promise.resolve();
+  const resolved = resolveImageUrl(url ?? undefined);
+  if (!resolved || signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
     const img = new Image();
     let done = false;
@@ -181,7 +183,7 @@ function preloadBackgroundImage(
       }
     };
     img.onerror = finish;
-    img.src = url;
+    img.src = resolved;
   });
 }
 

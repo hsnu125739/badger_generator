@@ -27,7 +27,9 @@ var IMAGE_DIR_PREFIX = 'public/images/';
 var MAX_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB
 var MAX_IMAGE_BYTES = 1 * 1024 * 1024; // 單張常用圖片上限 1 MB
 var SAFE_IMAGE_FILE_RE = /^[a-z0-9][a-z0-9_-]{0,60}\.(png|jpe?g|webp|gif|svg)$/i;
+var TPL_IMAGE_FILE_RE = /^tpl-[a-f0-9]{16}\.(png|jpe?g|webp|gif|svg)$/i;
 var ALLOWED_IMAGE_EXT_RE = /^(png|jpg|jpeg|webp|gif|svg)$/i;
+var DATA_IMAGE_URL_RE = /^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,([A-Za-z0-9+/=\s]+)$/i;
 
 function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
@@ -709,6 +711,168 @@ function isTooLargeError(body) {
   return typeof body.message === 'string' && body.message.toLowerCase().indexOf('too large') !== -1;
 }
 
+function bytesToHex(bytes) {
+  var out = '';
+  for (var i = 0; i < bytes.length; i++) {
+    var v = bytes[i] < 0 ? bytes[i] + 256 : bytes[i];
+    out += (v < 16 ? '0' : '') + v.toString(16);
+  }
+  return out;
+}
+
+function parseDataImageForTemplate(url) {
+  if (typeof url !== 'string') return null;
+  var m = url.match(DATA_IMAGE_URL_RE);
+  if (!m) return null;
+  var rawSub = m[1].toLowerCase();
+  var ext = rawSub === 'jpeg' ? 'jpg' : rawSub === 'svg+xml' ? 'svg' : rawSub;
+  var cleanBase64 = m[2].replace(/\s+/g, '');
+  var decoded;
+  try {
+    decoded = Utilities.base64Decode(cleanBase64);
+  } catch (err) {
+    return { error: '模板內嵌圖片 Base64 編碼無效' };
+  }
+  if (!decoded || decoded.length === 0) return null;
+  if (decoded.length > MAX_PAYLOAD_BYTES) {
+    return {
+      error:
+        '模板單張圖片超過 2MB 上限（約 ' +
+        (decoded.length / (1024 * 1024)).toFixed(2) +
+        ' MB）',
+    };
+  }
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, decoded);
+  var hash16 = bytesToHex(digest).slice(0, 16);
+  return {
+    file: 'tpl-' + hash16 + '.' + ext,
+    base64: cleanBase64,
+  };
+}
+
+/** 將模板內的非 bgPattern data:image/... 轉為內容雜湊 ./images/tpl-<hash>.<ext>，回傳待寫檔清冊 */
+function extractTemplateImages(templates, filesToUpload) {
+  var rewritten = [];
+  for (var i = 0; i < templates.length; i++) {
+    var tpl = JSON.parse(JSON.stringify(templates[i]));
+    var cfg = tpl.badgeConfig;
+    if (cfg && !cfg.bgPattern && typeof cfg.backgroundImage === 'string') {
+      var bgParsed = parseDataImageForTemplate(cfg.backgroundImage);
+      if (bgParsed && bgParsed.error) return { error: bgParsed.error };
+      if (bgParsed) {
+        filesToUpload[bgParsed.file] = bgParsed.base64;
+        cfg.backgroundImage = './images/' + bgParsed.file;
+      }
+    }
+    if (cfg && Array.isArray(cfg.elements)) {
+      for (var j = 0; j < cfg.elements.length; j++) {
+        var el = cfg.elements[j];
+        if (el && el.type === 'image' && typeof el.imageUrl === 'string') {
+          var elParsed = parseDataImageForTemplate(el.imageUrl);
+          if (elParsed && elParsed.error) return { error: elParsed.error };
+          if (elParsed) {
+            filesToUpload[elParsed.file] = elParsed.base64;
+            el.imageUrl = './images/' + elParsed.file;
+          }
+        }
+      }
+    }
+    rewritten.push(tpl);
+  }
+  return { templates: rewritten };
+}
+
+/** 收集模板陣列中所引用的所有 tpl-<hash>.<ext> 檔名（僅掃描自動拆離圖檔，絕不動常用圖庫 img-*） */
+function collectTplImageFiles(templates) {
+  var map = {};
+  if (!Array.isArray(templates)) return map;
+  var record = function (url) {
+    if (typeof url !== 'string' || url.indexOf('./images/') !== 0) return;
+    var file = url.slice('./images/'.length);
+    if (TPL_IMAGE_FILE_RE.test(file)) {
+      map[file] = true;
+    }
+  };
+  for (var i = 0; i < templates.length; i++) {
+    var cfg = templates[i] && templates[i].badgeConfig;
+    if (!cfg) continue;
+    record(cfg.backgroundImage);
+    if (Array.isArray(cfg.elements)) {
+      for (var j = 0; j < cfg.elements.length; j++) {
+        if (cfg.elements[j] && cfg.elements[j].type === 'image') {
+          record(cfg.elements[j].imageUrl);
+        }
+      }
+    }
+  }
+  return map;
+}
+
+function uploadExtractedTemplateFiles(filesToUpload, headers) {
+  var keys = Object.keys(filesToUpload);
+  for (var i = 0; i < keys.length; i++) {
+    var file = keys[i];
+    if (!TPL_IMAGE_FILE_RE.test(file)) continue;
+    var filePath = IMAGE_DIR_PREFIX + file;
+    // 內容雜湊去重：若 GitHub 上已存在相同雜湊圖檔則略過 PUT
+    var existing = fetchRemoteFileMeta(filePath, headers, false);
+    if (!existing.ok) return existing.error;
+    if (existing.sha) continue;
+    var putRes = UrlFetchApp.fetch(buildContentsUrl(filePath), {
+      method: 'put',
+      contentType: 'application/json',
+      headers: headers,
+      payload: JSON.stringify({
+        message: '新增模板拆離圖片 ' + file,
+        branch: GITHUB_BRANCH,
+        content: filesToUpload[file],
+      }),
+      muteHttpExceptions: true,
+    });
+    var code = putRes.getResponseCode();
+    if (code !== 200 && code !== 201 && code !== 422) {
+      var body = safeParseJson(putRes.getContentText());
+      return (
+        '上傳模板圖片 ' +
+        file +
+        ' 失敗 (' +
+        code +
+        ')：' +
+        (body && body.message ? body.message : '未知錯誤')
+      );
+    }
+  }
+  return null;
+}
+
+function cleanupUnusedTplImageFiles(prevFiles, nextFiles, headers) {
+  var prevKeys = Object.keys(prevFiles);
+  for (var i = 0; i < prevKeys.length; i++) {
+    var file = prevKeys[i];
+    if (Object.prototype.hasOwnProperty.call(nextFiles, file)) continue;
+    if (!TPL_IMAGE_FILE_RE.test(file)) continue;
+    try {
+      var filePath = IMAGE_DIR_PREFIX + file;
+      var meta = fetchRemoteFileMeta(filePath, headers, false);
+      if (meta.ok && meta.sha) {
+        UrlFetchApp.fetch(buildContentsUrl(filePath), {
+          method: 'delete',
+          contentType: 'application/json',
+          headers: headers,
+          payload: JSON.stringify({
+            message: '清理已無模板引用之圖片 ' + file,
+            branch: GITHUB_BRANCH,
+            sha: meta.sha,
+          }),
+          muteHttpExceptions: true,
+        });
+      }
+    } catch (gcErr) {
+      // 垃圾回收失敗不影響已完成的目錄發布
+    }
+  }
+}
+
 function encodeCatalogAndCheckSize(catalogObj) {
   var cleanJson = JSON.stringify(
     {
@@ -764,20 +928,45 @@ function doPost(e) {
   var isPatchMode = parsed.mode === 'patch';
   var replaceCatalog = null;
   var replaceEncoded = null;
+  var effectivePatch = null;
+  var filesToUpload = {};
 
   if (isPatchMode) {
     var patchErr = validatePatchPayload(parsed.patch);
     if (patchErr) {
       return jsonResponse({ ok: false, error: patchErr });
     }
+    var addExtracted = extractTemplateImages(parsed.patch.addTemplates, filesToUpload);
+    if (addExtracted.error) {
+      return jsonResponse({ ok: false, error: addExtracted.error });
+    }
+    var updExtracted = extractTemplateImages(parsed.patch.updateTemplates, filesToUpload);
+    if (updExtracted.error) {
+      return jsonResponse({ ok: false, error: updExtracted.error });
+    }
+    effectivePatch = {
+      mode: 'patch',
+      addTemplates: addExtracted.templates,
+      updateTemplates: updExtracted.templates,
+      deleteTemplateIds: parsed.patch.deleteTemplateIds,
+      addDecos: parsed.patch.addDecos,
+      updateDecos: parsed.patch.updateDecos,
+      deleteDecoIds: parsed.patch.deleteDecoIds,
+      templateOrder: parsed.patch.templateOrder,
+      decoOrder: parsed.patch.decoOrder,
+    };
   } else {
     var validationError = validateCatalogStructure(parsed);
     if (validationError) {
       return jsonResponse({ ok: false, error: validationError });
     }
+    var repExtracted = extractTemplateImages(parsed.templates, filesToUpload);
+    if (repExtracted.error) {
+      return jsonResponse({ ok: false, error: repExtracted.error });
+    }
     replaceCatalog = {
       version: 1,
-      templates: parsed.templates,
+      templates: repExtracted.templates,
       shapeDecos: parsed.shapeDecos,
     };
     var encodedRes = encodeCatalogAndCheckSize(replaceCatalog);
@@ -799,30 +988,42 @@ function doPost(e) {
 
     var apiUrl = buildContentsUrl();
     var headers = buildGithubHeaders(token);
+
+    // 先將拆離出的模板圖片寫入 public/images/tpl-<hash>.<ext>（已存在相同雜湊自動略過）
+    var uploadErr = uploadExtractedTemplateFiles(filesToUpload, headers);
+    if (uploadErr) {
+      return jsonResponse({ ok: false, error: uploadErr });
+    }
+
     // Patch 模式若遇外部直接 git push 造成 409，在鎖內重讀最新目錄並自動重試一次
     var maxAttempts = isPatchMode ? 2 : 1;
 
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
-      var meta = fetchRemoteCatalogMeta(apiUrl, headers, isPatchMode);
+      // 讀取現有遠端內容（供 Patch 合併與發布後清理無引用 tpl-* 圖檔）
+      var meta = fetchRemoteCatalogMeta(apiUrl, headers, true);
       if (!meta.ok) {
         return jsonResponse({ ok: false, error: meta.error });
       }
       var remoteSha = meta.sha;
+
+      var remoteCatalog = { version: 1, templates: [], shapeDecos: [] };
+      if (remoteSha !== null) {
+        var parsedRemote = safeParseJson(meta.text);
+        if (isPatchMode && (!parsedRemote || validateCatalogStructure(parsedRemote))) {
+          return jsonResponse({ ok: false, error: '線上 catalog.json 結構異常，無法套用增量更新' });
+        }
+        if (parsedRemote && Array.isArray(parsedRemote.templates)) {
+          remoteCatalog = parsedRemote;
+        }
+      }
+      var prevTplFiles = collectTplImageFiles(remoteCatalog.templates);
 
       var finalCatalog = replaceCatalog;
       var encodedContent = replaceEncoded;
       var recreatedLabels = [];
 
       if (isPatchMode) {
-        var remoteCatalog = { version: 1, templates: [], shapeDecos: [] };
-        if (remoteSha !== null) {
-          var parsedRemote = safeParseJson(meta.text);
-          if (!parsedRemote || validateCatalogStructure(parsedRemote)) {
-            return jsonResponse({ ok: false, error: '線上 catalog.json 結構異常，無法套用增量更新' });
-          }
-          remoteCatalog = parsedRemote;
-        }
-        var merged = applyCatalogPatchOnServer(remoteCatalog, parsed.patch);
+        var merged = applyCatalogPatchOnServer(remoteCatalog, effectivePatch);
         finalCatalog = merged.catalog;
         recreatedLabels = merged.recreatedLabels;
         var mergedErr = validateCatalogStructure(finalCatalog);
@@ -873,6 +1074,10 @@ function doPost(e) {
         });
       }
 
+      // 目錄寫入成功後，安全清理已無任何模板引用的舊 tpl-* 拆離圖檔
+      var nextTplFiles = collectTplImageFiles(finalCatalog.templates);
+      cleanupUnusedTplImageFiles(prevTplFiles, nextTplFiles, headers);
+
       return jsonResponse({
         ok: true,
         sha: body && body.content && body.content.sha ? body.content.sha : null,
@@ -880,6 +1085,7 @@ function doPost(e) {
         commitUrl: body && body.commit && body.commit.html_url ? body.commit.html_url : '',
         catalog: finalCatalog,
         recreatedLabels: recreatedLabels,
+        extractedCount: Object.keys(filesToUpload).length,
       });
     }
 
