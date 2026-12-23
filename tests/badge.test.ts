@@ -31,14 +31,18 @@ import {
   createDefaultBgPattern,
 } from '../src/utils/bgPatterns.ts';
 import {
+  applyCatalogPatch,
   applyTemplateWithColumns,
   buildDefaultCatalog,
+  createEmptyCatalogPatch,
   formatBadgeSizeKey,
   instantiateShapeDeco,
+  isCatalogPatchEmpty,
   isDecoMatchingSize,
   moveDecoWithinSize,
   packCanvasShapesAsDeco,
   parseCatalogJson,
+  reduceCatalogPatch,
   renameDataField,
   syncPreviewDataForConfig,
 } from '../src/utils/catalog.ts';
@@ -1323,5 +1327,74 @@ describe('形狀裝飾尺寸分類與同類排序', () => {
     assert.equal(moveDecoWithinSize(items, 'a1', -1), items);
     assert.equal(moveDecoWithinSize(items, 'b1', 1), items);
     assert.equal(moveDecoWithinSize(items, 'missing', 1), items);
+  });
+});
+
+describe('目錄增量 Patch 化簡與合併（規則 1）', () => {
+  const makeTpl = (id: string, label: string) => ({
+    id,
+    label,
+    badgeConfig: { ...INITIAL_BADGE_CONFIG, elements: [] },
+    previewData: {},
+  });
+  const makeDeco = (id: string, label: string) => ({
+    id,
+    label,
+    baseWidth: 90,
+    baseHeight: 54,
+    elements: [createBadgeElement('shape', '矩形', { shapeKind: 'rect', zIndex: 1 })],
+  });
+
+  it('單人連續操作化簡：新增後編輯合併、新增後刪除抵銷、編輯後刪除轉刪除', () => {
+    let p = createEmptyCatalogPatch();
+    assert.equal(isCatalogPatchEmpty(p), true);
+
+    // 新增 X → 再編輯 X
+    p = reduceCatalogPatch(p, { type: 'upsertTemplate', item: makeTpl('new-1', '初版'), isNew: true });
+    p = reduceCatalogPatch(p, { type: 'upsertTemplate', item: makeTpl('new-1', '修改版'), isNew: false });
+    assert.equal(p.addTemplates.length, 1);
+    assert.equal(p.addTemplates[0].label, '修改版');
+    assert.equal(p.updateTemplates.length, 0);
+
+    // 刪除剛剛新增尚未發布的 X → 抵銷回空
+    p = reduceCatalogPatch(p, { type: 'deleteTemplate', id: 'new-1' });
+    assert.equal(isCatalogPatchEmpty(p), true);
+
+    // 編輯既有 Y → 改為刪除 Y
+    p = reduceCatalogPatch(p, { type: 'upsertTemplate', item: makeTpl('old-y', 'Y改'), isNew: false });
+    p = reduceCatalogPatch(p, { type: 'deleteTemplate', id: 'old-y' });
+    assert.equal(p.updateTemplates.length, 0);
+    assert.deepEqual(p.deleteTemplateIds, ['old-y']);
+  });
+
+  it('多人並行合併：不同模板並存、規則 1 編輯已刪項目重新建立並回報、排序保留遠端新增項', () => {
+    // 遠端最新狀態：A 已新增 tpl-a、已刪除 tpl-deleted，原有 tpl-1、tpl-2 存在
+    const remote = {
+      version: 1 as const,
+      templates: [makeTpl('tpl-1', '模板1'), makeTpl('tpl-2', '模板2'), makeTpl('tpl-a', 'A新增')],
+      shapeDecos: [makeDeco('d1', '裝飾1'), makeDeco('da', 'A裝飾')],
+    };
+
+    // B 基於舊快照執行：新增 tpl-b、編輯 tpl-1、編輯已被 A 刪掉的 tpl-deleted、刪除 tpl-2、重排 [tpl-1, tpl-b]
+    let patch = createEmptyCatalogPatch();
+    patch = reduceCatalogPatch(patch, { type: 'upsertTemplate', item: makeTpl('tpl-b', 'B新增'), isNew: true });
+    patch = reduceCatalogPatch(patch, { type: 'upsertTemplate', item: makeTpl('tpl-1', '模板1-B改'), isNew: false });
+    patch = reduceCatalogPatch(patch, { type: 'upsertTemplate', item: makeTpl('tpl-deleted', '已刪但B有改'), isNew: false });
+    patch = reduceCatalogPatch(patch, { type: 'deleteTemplate', id: 'tpl-2' });
+    patch = reduceCatalogPatch(patch, { type: 'deleteTemplate', id: 'already-gone' });
+    patch = reduceCatalogPatch(patch, { type: 'reorderTemplates', ids: ['tpl-1', 'tpl-b'] });
+    patch = reduceCatalogPatch(patch, { type: 'upsertDeco', item: makeDeco('db', 'B裝飾'), isNew: true });
+
+    const { catalog, recreatedLabels } = applyCatalogPatch(remote, patch);
+    // tpl-1 更新、tpl-b 新增、tpl-a（遠端新增）保留附在後方、tpl-deleted 依規則 1 重建、tpl-2 已刪除
+    assert.deepEqual(
+      catalog.templates.map((t) => `${t.id}:${t.label}`),
+      ['tpl-1:模板1-B改', 'tpl-b:B新增', 'tpl-a:A新增', 'tpl-deleted:已刪但B有改'],
+    );
+    assert.deepEqual(recreatedLabels, ['已刪但B有改']);
+    assert.deepEqual(
+      catalog.shapeDecos.map((d) => d.id),
+      ['d1', 'da', 'db'],
+    );
   });
 });

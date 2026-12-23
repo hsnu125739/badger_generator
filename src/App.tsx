@@ -1,9 +1,11 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef, lazy, Suspense } from 'react';
 import { Check, IdCard } from 'lucide-react';
 import Step1 from './components/Step1.tsx';
-import Step2 from './components/Step2.tsx';
-import Step3 from './components/Step3.tsx';
-import AdminBar, { type AdminEditTarget } from './components/AdminBar.tsx';
+import type { AdminEditTarget } from './components/AdminBar.tsx';
+
+const Step2 = lazy(() => import('./components/Step2.tsx'));
+const Step3 = lazy(() => import('./components/Step3.tsx'));
+const AdminBar = lazy(() => import('./components/AdminBar.tsx'));
 import type {
   AppState,
   BadgeConfig,
@@ -23,14 +25,22 @@ import {
 import {
   buildDefaultCatalog,
   clearCatalogDraft,
+  clearRecentPublishedCatalog,
+  createEmptyCatalogPatch,
   fetchAdminCatalogWithSha,
   fetchRemoteCatalog,
+  isCatalogPatchEmpty,
   loadCatalogDraft,
+  loadRecentPublishedCatalog,
   moveDecoWithinSize,
   packCanvasShapesAsDeco,
+  reduceCatalogPatch,
   renameDataField,
   saveCatalogDraft,
+  saveRecentPublishedCatalog,
   syncPreviewDataForConfig,
+  type CatalogPatch,
+  type CatalogPatchOp,
 } from './utils/catalog.ts';
 import { ensureFontsLoaded, type FontOption } from './utils/fonts.ts';
 
@@ -99,7 +109,10 @@ export default function App() {
   const isAdminModeRef = useRef(isAdminMode);
   isAdminModeRef.current = isAdminMode;
   const [initialDraftResult] = useState(() =>
-    readIsAdminParam() ? loadCatalogDraft() : { data: null, baseSha: null, corrupted: false },
+    readIsAdminParam() ? loadCatalogDraft() : { data: null, patch: null, corrupted: false },
+  );
+  const [initialRecentPublished] = useState<CatalogData | null>(() =>
+    readIsAdminParam() && initialDraftResult.data === null ? loadRecentPublishedCatalog() : null,
   );
   const [catalogDraftWarning, setCatalogDraftWarning] = useState<string | null>(
     initialDraftResult.corrupted
@@ -107,12 +120,18 @@ export default function App() {
       : null,
   );
   const [catalog, setCatalog] = useState<CatalogData>(
-    () => initialDraftResult.data ?? { version: 1, templates: [], shapeDecos: [] },
+    () =>
+      initialDraftResult.data ??
+      initialRecentPublished ?? { version: 1, templates: [], shapeDecos: [] },
   );
   const catalogRef = useRef(catalog);
   catalogRef.current = catalog;
-  const catalogBaseShaRef = useRef<string | null>(initialDraftResult.baseSha);
-  const [catalogLoading, setCatalogLoading] = useState(() => initialDraftResult.data === null);
+  const catalogPatchRef = useRef<CatalogPatch>(
+    initialDraftResult.patch ?? createEmptyCatalogPatch(),
+  );
+  const [catalogLoading, setCatalogLoading] = useState(
+    () => initialDraftResult.data === null && initialRecentPublished === null,
+  );
   const [catalogDirty, setCatalogDirty] = useState(() => initialDraftResult.data !== null);
   const catalogRevRef = useRef(initialDraftResult.data !== null ? 1 : 0);
   const [catalogRev, setCatalogRev] = useState(catalogRevRef.current);
@@ -154,7 +173,25 @@ export default function App() {
     setCanvasSessionKey((k) => k + 1);
   }, []);
 
-  // 啟動或切換管理模式時非同步載入目錄（管理模式優先保留本機未發布草稿，無草稿則走 GAS doGet 取得即時 sha）
+  // 首頁掛載後於瀏覽器閒置時背景預載 Step2／Step3 chunk，讓點擊「下一步」無等待感
+  useEffect(() => {
+    const prefetch = () => {
+      void import('./components/Step2.tsx');
+      void import('./components/Step3.tsx');
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(prefetch, { timeout: 2000 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(prefetch, 1200);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // 啟動或切換管理模式時載入目錄（管理模式秒讀草稿／5 分鐘剛發布快取／./catalog.json，不再卡 GAS doGet）
   useEffect(() => {
     let active = true;
     const reqSeq = ++adminLoadSeqRef.current;
@@ -165,7 +202,7 @@ export default function App() {
       }
       const draft = loadCatalogDraft();
       if (draft.data !== null) {
-        catalogBaseShaRef.current = draft.baseSha;
+        catalogPatchRef.current = draft.patch ?? createEmptyCatalogPatch();
         catalogRef.current = draft.data;
         catalogRevRef.current = 1;
         setCatalogRev(1);
@@ -178,15 +215,24 @@ export default function App() {
       if (draft.corrupted) {
         setCatalogDraftWarning('偵測到管理目錄本機草稿損毀，已改為載入線上正式版目錄。');
       }
+      const recent = loadRecentPublishedCatalog();
+      if (recent !== null) {
+        catalogPatchRef.current = createEmptyCatalogPatch();
+        catalogRef.current = recent;
+        setCatalog(recent);
+        setCatalogDirty(false);
+        setCatalogLoading(false);
+        return;
+      }
       setCatalogLoading(true);
-      void fetchAdminCatalogWithSha(false).then(({ catalog: loaded, sha }) => {
+      void fetchRemoteCatalog(false).then((loaded) => {
         if (!active || adminLoadSeqRef.current !== reqSeq || !isAdminModeRef.current) return;
         // 載入期間若使用者已產生本機草稿修改，不覆蓋草稿
         if (catalogRevRef.current > 0) {
           setCatalogLoading(false);
           return;
         }
-        catalogBaseShaRef.current = sha;
+        catalogPatchRef.current = createEmptyCatalogPatch();
         catalogRef.current = loaded;
         setCatalog(loaded);
         setCatalogLoading(false);
@@ -205,20 +251,38 @@ export default function App() {
     };
   }, [isAdminMode]);
 
-  const commitCatalog = useCallback((updater: (prev: CatalogData) => CatalogData) => {
-    const next = updater(catalogRef.current);
-    catalogRef.current = next;
-    catalogRevRef.current += 1;
-    setCatalogRev(catalogRevRef.current);
-    setCatalog(next);
-    setCatalogDirty(true);
-    try {
-      saveCatalogDraft(next, catalogBaseShaRef.current);
-      setCatalogDraftWarning(null);
-    } catch {
-      setCatalogDraftWarning('目錄草稿過大，無法暫存至瀏覽器，請盡快點「儲存發布」或「匯出」備份。');
-    }
-  }, []);
+  const commitCatalog = useCallback(
+    (
+      updater: (prev: CatalogData) => CatalogData,
+      patchOp: CatalogPatchOp | ((next: CatalogData, prev: CatalogData) => CatalogPatchOp),
+    ) => {
+      const prev = catalogRef.current;
+      const next = updater(prev);
+      const resolvedOp = typeof patchOp === 'function' ? patchOp(next, prev) : patchOp;
+      const nextPatch = reduceCatalogPatch(catalogPatchRef.current, resolvedOp);
+      catalogRef.current = next;
+      catalogPatchRef.current = nextPatch;
+      catalogRevRef.current += 1;
+      setCatalogRev(catalogRevRef.current);
+      setCatalog(next);
+      if (isCatalogPatchEmpty(nextPatch)) {
+        clearCatalogDraft();
+        setCatalogDraftWarning(null);
+        setCatalogDirty(false);
+        return;
+      }
+      setCatalogDirty(true);
+      try {
+        saveCatalogDraft(next, nextPatch);
+        setCatalogDraftWarning(null);
+      } catch {
+        setCatalogDraftWarning(
+          '目錄草稿過大，無法暫存至瀏覽器，請盡快點「儲存發布」或「匯出」備份。',
+        );
+      }
+    },
+    [],
+  );
 
   const handleAdminNewTemplate = () => {
     if (catalogLoading) return;
@@ -283,7 +347,10 @@ export default function App() {
     if (label === null) return;
     try {
       const packed = packCanvasShapesAsDeco(createId(), label, state.badgeConfig);
-      commitCatalog((prev) => ({ ...prev, shapeDecos: [...prev.shapeDecos, packed] }));
+      commitCatalog(
+        (prev) => ({ ...prev, shapeDecos: [...prev.shapeDecos, packed] }),
+        { type: 'upsertDeco', item: packed, isNew: true },
+      );
     } catch (err) {
       window.alert(err instanceof Error ? err.message : '打包形狀裝飾失敗');
     }
@@ -340,15 +407,22 @@ export default function App() {
         },
         previewData: syncedPreview,
       };
-      commitCatalog((prev) => {
-        const exists = prev.templates.some((t) => t.id === nextTpl.id);
-        return {
-          ...prev,
-          templates: exists
-            ? prev.templates.map((t) => (t.id === nextTpl.id ? nextTpl : t))
-            : [...prev.templates, nextTpl],
-        };
-      });
+      commitCatalog(
+        (prev) => {
+          const exists = prev.templates.some((t) => t.id === nextTpl.id);
+          return {
+            ...prev,
+            templates: exists
+              ? prev.templates.map((t) => (t.id === nextTpl.id ? nextTpl : t))
+              : [...prev.templates, nextTpl],
+          };
+        },
+        (_next, prev) => ({
+          type: 'upsertTemplate',
+          item: nextTpl,
+          isNew: !editingTarget.id || !prev.templates.some((t) => t.id === nextTpl.id),
+        }),
+      );
       setEditingTarget({
         kind: 'template',
         id: nextTpl.id,
@@ -361,15 +435,22 @@ export default function App() {
     // deco（若原 ID 已不存在於目錄則改為新增，避免靜默遺失）
     try {
       const packed = packCanvasShapesAsDeco(editingTarget.id, editingTarget.label, state.badgeConfig);
-      commitCatalog((prev) => {
-        const exists = prev.shapeDecos.some((d) => d.id === packed.id);
-        return {
-          ...prev,
-          shapeDecos: exists
-            ? prev.shapeDecos.map((d) => (d.id === packed.id ? packed : d))
-            : [...prev.shapeDecos, packed],
-        };
-      });
+      commitCatalog(
+        (prev) => {
+          const exists = prev.shapeDecos.some((d) => d.id === packed.id);
+          return {
+            ...prev,
+            shapeDecos: exists
+              ? prev.shapeDecos.map((d) => (d.id === packed.id ? packed : d))
+              : [...prev.shapeDecos, packed],
+          };
+        },
+        (_next, prev) => ({
+          type: 'upsertDeco',
+          item: packed,
+          isNew: !prev.shapeDecos.some((d) => d.id === packed.id),
+        }),
+      );
       setEditingTarget({ kind: 'deco', id: packed.id, label: packed.label });
       return true;
     } catch (err) {
@@ -383,7 +464,7 @@ export default function App() {
     clearCatalogDraft();
     setCatalogDraftWarning(null);
     setCatalogDirty(false);
-    catalogBaseShaRef.current = null;
+    catalogPatchRef.current = createEmptyCatalogPatch();
     catalogRevRef.current = 0;
     setCatalogRev(0);
     const url = new URL(window.location.href);
@@ -495,7 +576,7 @@ export default function App() {
           restoreSavedUserConfig();
           catalogRevRef.current = 0;
           setCatalogRev(0);
-          catalogBaseShaRef.current = null;
+          catalogPatchRef.current = createEmptyCatalogPatch();
           setCatalogDirty(false);
           setCatalogDraftWarning(null);
         }
@@ -602,71 +683,78 @@ export default function App() {
       </header>
 
       {isAdminMode && (
-        <AdminBar
-          step={state.step}
-          badgeConfig={state.badgeConfig}
-          catalog={catalog}
-          catalogRev={catalogRev}
-          catalogLoading={catalogLoading}
-          dirty={catalogDirty}
-          editingTarget={editingTarget}
-          onChangeEditingTarget={setEditingTarget}
-          onRenamePreviewField={handleRenamePreviewField}
-          onSaveEditingTarget={handleSaveEditingTarget}
-          onCancelEdit={handleCancelEdit}
-          onStartSaveCurrentAsTemplate={handleStartSaveCurrentAsTemplate}
-          onRestoreRemote={async () => {
-            if (catalogLoading) return false;
-            const reqSeq = ++adminLoadSeqRef.current;
-            const { catalog: remote, sha } = await fetchAdminCatalogWithSha(true);
-            if (!isAdminModeRef.current || adminLoadSeqRef.current !== reqSeq) {
-              return false;
-            }
-            clearCatalogDraft();
-            setCatalogDraftWarning(null);
-            catalogBaseShaRef.current = sha;
-            catalogRef.current = remote;
-            catalogRevRef.current += 1;
-            setCatalogRev(catalogRevRef.current);
-            setCatalog(remote);
-            setCatalogDirty(false);
-            editingTargetRef.current = null;
-            savedUserConfigRef.current = null;
-            setEditingTarget(null);
-            setCanvasSessionKey((k) => k + 1);
-            return true;
-          }}
-          onRestoreBuiltin={() => {
-            if (catalogLoading) return;
-            const def = buildDefaultCatalog();
-            commitCatalog(() => def);
-            editingTargetRef.current = null;
-            savedUserConfigRef.current = null;
-            setEditingTarget(null);
-            setCanvasSessionKey((k) => k + 1);
-          }}
-          getBaseSha={() => catalogBaseShaRef.current}
-          onPublished={(publishedRev, nextSha) => {
-            if (nextSha !== undefined) {
-              catalogBaseShaRef.current = nextSha;
-            }
-            if (catalogRevRef.current !== publishedRev) {
-              if (nextSha !== undefined) {
-                try {
-                  saveCatalogDraft(catalogRef.current, nextSha);
-                } catch {
-                  // 空間不足已由 commitCatalog 警示
-                }
+        <Suspense
+          fallback={
+            <div className="no-print bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-800 shrink-0">
+              載入管理列…
+            </div>
+          }
+        >
+          <AdminBar
+            step={state.step}
+            badgeConfig={state.badgeConfig}
+            catalog={catalog}
+            catalogRev={catalogRev}
+            catalogLoading={catalogLoading}
+            dirty={catalogDirty}
+            editingTarget={editingTarget}
+            onChangeEditingTarget={setEditingTarget}
+            onRenamePreviewField={handleRenamePreviewField}
+            onSaveEditingTarget={handleSaveEditingTarget}
+            onCancelEdit={handleCancelEdit}
+            onStartSaveCurrentAsTemplate={handleStartSaveCurrentAsTemplate}
+            onRestoreRemote={async () => {
+              if (catalogLoading) return false;
+              const reqSeq = ++adminLoadSeqRef.current;
+              const { catalog: remote } = await fetchAdminCatalogWithSha(true);
+              if (!isAdminModeRef.current || adminLoadSeqRef.current !== reqSeq) {
+                return false;
               }
-              return false;
-            }
-            clearCatalogDraft();
-            setCatalogDraftWarning(null);
-            setCatalogDirty(false);
-            return true;
-          }}
-          onExitAdmin={handleExitAdmin}
-        />
+              clearCatalogDraft();
+              clearRecentPublishedCatalog();
+              setCatalogDraftWarning(null);
+              catalogPatchRef.current = createEmptyCatalogPatch();
+              catalogRef.current = remote;
+              catalogRevRef.current += 1;
+              setCatalogRev(catalogRevRef.current);
+              setCatalog(remote);
+              setCatalogDirty(false);
+              editingTargetRef.current = null;
+              savedUserConfigRef.current = null;
+              setEditingTarget(null);
+              setCanvasSessionKey((k) => k + 1);
+              return true;
+            }}
+            onRestoreBuiltin={() => {
+              if (catalogLoading) return;
+              const def = buildDefaultCatalog();
+              commitCatalog(() => def, { type: 'replaceAll' });
+              editingTargetRef.current = null;
+              savedUserConfigRef.current = null;
+              setEditingTarget(null);
+              setCanvasSessionKey((k) => k + 1);
+            }}
+            getCatalogPatch={() => catalogPatchRef.current}
+            onPublished={(publishedRev, mergedCatalog) => {
+              if (mergedCatalog) {
+                saveRecentPublishedCatalog(mergedCatalog);
+              }
+              if (catalogRevRef.current !== publishedRev) {
+                return false;
+              }
+              if (mergedCatalog) {
+                catalogRef.current = mergedCatalog;
+                setCatalog(mergedCatalog);
+              }
+              catalogPatchRef.current = createEmptyCatalogPatch();
+              clearCatalogDraft();
+              setCatalogDraftWarning(null);
+              setCatalogDirty(false);
+              return true;
+            }}
+            onExitAdmin={handleExitAdmin}
+          />
+        </Suspense>
       )}
 
       {catalogDraftWarning && (
@@ -713,20 +801,29 @@ export default function App() {
             onAdminEditTemplate={handleAdminEditTemplate}
             onAdminDeleteTemplate={(id) => {
               if (catalogLoading) return;
-              commitCatalog((prev) => ({
-                ...prev,
-                templates: prev.templates.filter((t) => t.id !== id),
-              }));
+              commitCatalog(
+                (prev) => ({
+                  ...prev,
+                  templates: prev.templates.filter((t) => t.id !== id),
+                }),
+                { type: 'deleteTemplate', id },
+              );
               setEditingTarget((prev) =>
                 prev?.kind === 'template' && prev.id === id ? null : prev,
               );
             }}
             onAdminMoveTemplate={(id, dir) => {
               if (catalogLoading) return;
-              commitCatalog((prev) => ({
-                ...prev,
-                templates: moveItem(prev.templates, id, dir),
-              }));
+              commitCatalog(
+                (prev) => ({
+                  ...prev,
+                  templates: moveItem(prev.templates, id, dir),
+                }),
+                (next) => ({
+                  type: 'reorderTemplates',
+                  ids: next.templates.map((t) => t.id),
+                }),
+              );
             }}
             onClearEditingTarget={() => {
               editingTargetRef.current = null;
@@ -737,44 +834,71 @@ export default function App() {
           />
         </div>
         {state.step === 2 && (
-          <Step2
-            key={canvasSessionKey}
-            state={state}
-            updateState={updateState}
-            customFonts={customFonts}
-            onAddCustomFont={(font) =>
-              setCustomFonts((prev) =>
-                prev.some((f) => f.value === font.value) ? prev : [...prev, font],
-              )
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-sm text-slate-400">
+                載入設計編輯器…
+              </div>
             }
-            shapeDecos={catalog.shapeDecos}
-            adminPreviewData={
-              editingTarget?.kind === 'template'
-                ? syncPreviewDataForConfig(state.badgeConfig, editingTarget.previewData)
-                : null
-            }
-            editingTargetLabel={editingTargetLabel}
-            isAdminMode={isAdminMode}
-            onAdminPackDeco={handleAdminPackDeco}
-            onAdminEditDeco={handleAdminEditDeco}
-            onAdminDeleteDeco={(id) => {
-              if (catalogLoading) return;
-              commitCatalog((prev) => ({
-                ...prev,
-                shapeDecos: prev.shapeDecos.filter((d) => d.id !== id),
-              }));
-              setEditingTarget((prev) => (prev?.kind === 'deco' && prev.id === id ? null : prev));
-            }}
-            onAdminMoveDeco={(id, dir) => {
-              if (catalogLoading) return;
-              commitCatalog((prev) => ({
-                ...prev,
-                shapeDecos: moveDecoWithinSize(prev.shapeDecos, id, dir),
-              }));
-            }}
-          />
+          >
+            <Step2
+              key={canvasSessionKey}
+              state={state}
+              updateState={updateState}
+              customFonts={customFonts}
+              onAddCustomFont={(font) =>
+                setCustomFonts((prev) =>
+                  prev.some((f) => f.value === font.value) ? prev : [...prev, font],
+                )
+              }
+              shapeDecos={catalog.shapeDecos}
+              adminPreviewData={
+                editingTarget?.kind === 'template'
+                  ? syncPreviewDataForConfig(state.badgeConfig, editingTarget.previewData)
+                  : null
+              }
+              editingTargetLabel={editingTargetLabel}
+              isAdminMode={isAdminMode}
+              onAdminPackDeco={handleAdminPackDeco}
+              onAdminEditDeco={handleAdminEditDeco}
+              onAdminDeleteDeco={(id) => {
+                if (catalogLoading) return;
+                commitCatalog(
+                  (prev) => ({
+                    ...prev,
+                    shapeDecos: prev.shapeDecos.filter((d) => d.id !== id),
+                  }),
+                  { type: 'deleteDeco', id },
+                );
+                setEditingTarget((prev) => (prev?.kind === 'deco' && prev.id === id ? null : prev));
+              }}
+              onAdminMoveDeco={(id, dir) => {
+                if (catalogLoading) return;
+                commitCatalog(
+                  (prev) => ({
+                    ...prev,
+                    shapeDecos: moveDecoWithinSize(prev.shapeDecos, id, dir),
+                  }),
+                  (next) => ({
+                    type: 'reorderDecos',
+                    ids: next.shapeDecos.map((d) => d.id),
+                  }),
+                );
+              }}
+            />
+          </Suspense>
         )}
-        {state.step === 3 && <Step3 state={state} updateState={updateState} />}
+        {state.step === 3 && (
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-sm text-slate-400">
+                載入排版輸出…
+              </div>
+            }
+          >
+            <Step3 state={state} updateState={updateState} />
+          </Suspense>
+        )}
       </main>
     </div>
   );

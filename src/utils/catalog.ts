@@ -26,7 +26,9 @@ export const CATALOG_RAW_URL =
   'https://raw.githubusercontent.com/hsnu125739/badger_generator/main/public/catalog.json';
 
 const CATALOG_DRAFT_KEY = 'badge-generator-catalog-draft-v1';
+const CATALOG_RECENT_PUBLISH_KEY = 'badge-generator-catalog-recent-v1';
 const CATALOG_ENDPOINT_KEY = 'badge-generator-catalog-endpoint-v1';
+const RECENT_PUBLISH_TTL_MS = 5 * 60 * 1000; // 5 分鐘（涵蓋 GitHub Pages 1–3 分鐘重建視窗）
 
 const DEFAULT_DEMO_VALUES: Record<string, string> = {
   姓名: '王小明',
@@ -348,9 +350,274 @@ export function instantiateShapeDeco(
     }));
 }
 
+export interface CatalogPatch {
+  mode: 'patch' | 'replace';
+  addTemplates: CatalogTemplate[];
+  updateTemplates: CatalogTemplate[];
+  deleteTemplateIds: string[];
+  addDecos: CatalogShapeDeco[];
+  updateDecos: CatalogShapeDeco[];
+  deleteDecoIds: string[];
+  templateOrder?: string[];
+  decoOrder?: string[];
+}
+
+export type CatalogPatchOp =
+  | { type: 'upsertTemplate'; item: CatalogTemplate; isNew: boolean }
+  | { type: 'deleteTemplate'; id: string }
+  | { type: 'reorderTemplates'; ids: string[] }
+  | { type: 'upsertDeco'; item: CatalogShapeDeco; isNew: boolean }
+  | { type: 'deleteDeco'; id: string }
+  | { type: 'reorderDecos'; ids: string[] }
+  | { type: 'replaceAll' };
+
+export function createEmptyCatalogPatch(): CatalogPatch {
+  return {
+    mode: 'patch',
+    addTemplates: [],
+    updateTemplates: [],
+    deleteTemplateIds: [],
+    addDecos: [],
+    updateDecos: [],
+    deleteDecoIds: [],
+  };
+}
+
+export function isCatalogPatchEmpty(patch: CatalogPatch): boolean {
+  if (patch.mode === 'replace') return false;
+  return (
+    patch.addTemplates.length === 0 &&
+    patch.updateTemplates.length === 0 &&
+    patch.deleteTemplateIds.length === 0 &&
+    patch.addDecos.length === 0 &&
+    patch.updateDecos.length === 0 &&
+    patch.deleteDecoIds.length === 0 &&
+    patch.templateOrder === undefined &&
+    patch.decoOrder === undefined
+  );
+}
+
+function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
+  const idx = list.findIndex((x) => x.id === item.id);
+  if (idx === -1) return [...list, item];
+  const next = [...list];
+  next[idx] = item;
+  return next;
+}
+
+/** 將單一管理員的連續增／改／刪／排序操作化簡為精簡冪等 Patch */
+export function reduceCatalogPatch(prev: CatalogPatch, op: CatalogPatchOp): CatalogPatch {
+  if (op.type === 'replaceAll') {
+    return { ...createEmptyCatalogPatch(), mode: 'replace' };
+  }
+  if (prev.mode === 'replace') {
+    return prev;
+  }
+
+  switch (op.type) {
+    case 'upsertTemplate': {
+      const id = op.item.id;
+      const wasAdded = prev.addTemplates.some((t) => t.id === id);
+      const deleteTemplateIds = prev.deleteTemplateIds.filter((d) => d !== id);
+      if (op.isNew || wasAdded) {
+        return {
+          ...prev,
+          addTemplates: upsertById(prev.addTemplates, op.item),
+          updateTemplates: prev.updateTemplates.filter((t) => t.id !== id),
+          deleteTemplateIds,
+        };
+      }
+      return {
+        ...prev,
+        updateTemplates: upsertById(prev.updateTemplates, op.item),
+        deleteTemplateIds,
+      };
+    }
+    case 'deleteTemplate': {
+      const id = op.id;
+      const wasAdded = prev.addTemplates.some((t) => t.id === id);
+      const nextOrder = prev.templateOrder?.filter((x) => x !== id);
+      if (wasAdded) {
+        return {
+          ...prev,
+          addTemplates: prev.addTemplates.filter((t) => t.id !== id),
+          updateTemplates: prev.updateTemplates.filter((t) => t.id !== id),
+          ...(nextOrder !== undefined ? { templateOrder: nextOrder } : {}),
+        };
+      }
+      const deleteTemplateIds = prev.deleteTemplateIds.includes(id)
+        ? prev.deleteTemplateIds
+        : [...prev.deleteTemplateIds, id];
+      return {
+        ...prev,
+        updateTemplates: prev.updateTemplates.filter((t) => t.id !== id),
+        deleteTemplateIds,
+        ...(nextOrder !== undefined ? { templateOrder: nextOrder } : {}),
+      };
+    }
+    case 'reorderTemplates':
+      return { ...prev, templateOrder: [...op.ids] };
+    case 'upsertDeco': {
+      const id = op.item.id;
+      const wasAdded = prev.addDecos.some((d) => d.id === id);
+      const deleteDecoIds = prev.deleteDecoIds.filter((d) => d !== id);
+      if (op.isNew || wasAdded) {
+        return {
+          ...prev,
+          addDecos: upsertById(prev.addDecos, op.item),
+          updateDecos: prev.updateDecos.filter((d) => d.id !== id),
+          deleteDecoIds,
+        };
+      }
+      return {
+        ...prev,
+        updateDecos: upsertById(prev.updateDecos, op.item),
+        deleteDecoIds,
+      };
+    }
+    case 'deleteDeco': {
+      const id = op.id;
+      const wasAdded = prev.addDecos.some((d) => d.id === id);
+      const nextOrder = prev.decoOrder?.filter((x) => x !== id);
+      if (wasAdded) {
+        return {
+          ...prev,
+          addDecos: prev.addDecos.filter((d) => d.id !== id),
+          updateDecos: prev.updateDecos.filter((d) => d.id !== id),
+          ...(nextOrder !== undefined ? { decoOrder: nextOrder } : {}),
+        };
+      }
+      const deleteDecoIds = prev.deleteDecoIds.includes(id)
+        ? prev.deleteDecoIds
+        : [...prev.deleteDecoIds, id];
+      return {
+        ...prev,
+        updateDecos: prev.updateDecos.filter((d) => d.id !== id),
+        deleteDecoIds,
+        ...(nextOrder !== undefined ? { decoOrder: nextOrder } : {}),
+      };
+    }
+    case 'reorderDecos':
+      return { ...prev, decoOrder: [...op.ids] };
+  }
+}
+
+function applyListPatch<T extends { id: string; label: string }>(
+  remote: T[],
+  addItems: T[],
+  updateItems: T[],
+  deleteIds: string[],
+  order: string[] | undefined,
+  recreatedLabels: string[],
+): T[] {
+  const deleteSet = new Set(deleteIds);
+  let next = remote.filter((item) => !deleteSet.has(item.id));
+
+  // 規則 1（保留編輯）：遠端已被刪除時重新建立並記錄名稱供提示
+  for (const item of updateItems) {
+    const idx = next.findIndex((x) => x.id === item.id);
+    if (idx >= 0) {
+      next[idx] = item;
+    } else {
+      next.push(item);
+      recreatedLabels.push(item.label);
+    }
+  }
+
+  for (const item of addItems) {
+    const idx = next.findIndex((x) => x.id === item.id);
+    if (idx >= 0) {
+      next[idx] = item;
+    } else {
+      next.push(item);
+    }
+  }
+
+  if (order && order.length > 0) {
+    const byId = new Map(next.map((item) => [item.id, item]));
+    const ordered: T[] = [];
+    const seen = new Set<string>();
+    for (const id of order) {
+      const found = byId.get(id);
+      if (found && !seen.has(id)) {
+        ordered.push(found);
+        seen.add(id);
+      }
+    }
+    // 遠端新增而未出現在 order 中的項目自動附在後方，絕不丟失
+    for (const item of next) {
+      if (!seen.has(item.id)) {
+        ordered.push(item);
+      }
+    }
+    next = ordered;
+  }
+
+  return next;
+}
+
+/** 將增量 Patch 套用於遠端最新目錄（規則 1：保留編輯重建並記錄 recreatedLabels） */
+export function applyCatalogPatch(
+  remote: CatalogData,
+  patch: CatalogPatch,
+): { catalog: CatalogData; recreatedLabels: string[] } {
+  const recreatedLabels: string[] = [];
+  const templates = applyListPatch(
+    remote.templates,
+    patch.addTemplates,
+    patch.updateTemplates,
+    patch.deleteTemplateIds,
+    patch.templateOrder,
+    recreatedLabels,
+  );
+  const shapeDecos = applyListPatch(
+    remote.shapeDecos,
+    patch.addDecos,
+    patch.updateDecos,
+    patch.deleteDecoIds,
+    patch.decoOrder,
+    recreatedLabels,
+  );
+  return {
+    catalog: { version: 1, templates, shapeDecos },
+    recreatedLabels,
+  };
+}
+
+function parseSavedPatch(raw: unknown): CatalogPatch | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const p = raw as Record<string, unknown>;
+  const mode = p.mode === 'replace' ? 'replace' : p.mode === 'patch' ? 'patch' : null;
+  if (!mode) return null;
+  if (mode === 'replace') return { ...createEmptyCatalogPatch(), mode: 'replace' };
+  const addParsed = parseCatalogJson({
+    version: 1,
+    templates: Array.isArray(p.addTemplates) ? p.addTemplates : [],
+    shapeDecos: Array.isArray(p.addDecos) ? p.addDecos : [],
+  });
+  const updateParsed = parseCatalogJson({
+    version: 1,
+    templates: Array.isArray(p.updateTemplates) ? p.updateTemplates : [],
+    shapeDecos: Array.isArray(p.updateDecos) ? p.updateDecos : [],
+  });
+  const strArr = (v: unknown) =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+  return {
+    mode: 'patch',
+    addTemplates: addParsed.templates,
+    updateTemplates: updateParsed.templates,
+    deleteTemplateIds: strArr(p.deleteTemplateIds),
+    addDecos: addParsed.shapeDecos,
+    updateDecos: updateParsed.shapeDecos,
+    deleteDecoIds: strArr(p.deleteDecoIds),
+    ...(Array.isArray(p.templateOrder) ? { templateOrder: strArr(p.templateOrder) } : {}),
+    ...(Array.isArray(p.decoOrder) ? { decoOrder: strArr(p.decoOrder) } : {}),
+  };
+}
+
 export interface CatalogDraftLoadResult {
   data: CatalogData | null;
-  baseSha: string | null;
+  patch: CatalogPatch | null;
   corrupted: boolean;
 }
 
@@ -358,13 +625,13 @@ export interface PublishCatalogResult {
   commitUrl?: string;
   sha?: string | null;
   commitSha?: string;
-  conflict?: boolean;
-  remoteSha?: string | null;
+  catalog?: CatalogData;
+  recreatedLabels?: string[];
   error?: string;
 }
 
-export function saveCatalogDraft(catalog: CatalogData, baseSha?: string | null): void {
-  const payload = baseSha !== undefined ? { ...catalog, baseSha } : catalog;
+export function saveCatalogDraft(catalog: CatalogData, patch?: CatalogPatch): void {
+  const payload = patch ? { ...catalog, patch } : catalog;
   localStorage.setItem(CATALOG_DRAFT_KEY, JSON.stringify(payload));
 }
 
@@ -377,21 +644,67 @@ export function loadCatalogDraft(): CatalogDraftLoadResult {
   try {
     raw = localStorage.getItem(CATALOG_DRAFT_KEY);
   } catch {
-    return { data: null, baseSha: null, corrupted: false };
+    return { data: null, patch: null, corrupted: false };
   }
-  if (!raw) return { data: null, baseSha: null, corrupted: false };
+  if (!raw) return { data: null, patch: null, corrupted: false };
   try {
     const parsed: unknown = JSON.parse(raw);
     const data = parseCatalogJson(parsed);
-    const baseSha =
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      typeof (parsed as Record<string, unknown>).baseSha === 'string'
-        ? ((parsed as Record<string, unknown>).baseSha as string)
-        : null;
-    return { data, baseSha, corrupted: false };
+    const rawPatch =
+      typeof parsed === 'object' && parsed !== null
+        ? (parsed as Record<string, unknown>).patch
+        : undefined;
+    // 向後相容舊版未含 patch 欄位的本地草稿：以 replace 模式安全發布
+    const fallbackReplace: CatalogPatch = { ...createEmptyCatalogPatch(), mode: 'replace' };
+    const patch: CatalogPatch =
+      rawPatch !== undefined ? parseSavedPatch(rawPatch) ?? fallbackReplace : fallbackReplace;
+    return { data, patch, corrupted: false };
   } catch {
-    return { data: null, baseSha: null, corrupted: true };
+    return { data: null, patch: null, corrupted: true };
+  }
+}
+
+/** 儲存剛發布成功的最新合併目錄（5 分鐘有效，涵蓋 GitHub Pages 重建期間的同瀏覽器重整） */
+export function saveRecentPublishedCatalog(catalog: CatalogData): void {
+  try {
+    localStorage.setItem(
+      CATALOG_RECENT_PUBLISH_KEY,
+      JSON.stringify({ savedAt: Date.now(), catalog }),
+    );
+  } catch {
+    // 空間不足時略過快取，不影響發布流程
+  }
+}
+
+export function clearRecentPublishedCatalog(): void {
+  try {
+    localStorage.removeItem(CATALOG_RECENT_PUBLISH_KEY);
+  } catch {
+    // 忽略儲存區存取錯誤
+  }
+}
+
+export function loadRecentPublishedCatalog(): CatalogData | null {
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(CATALOG_RECENT_PUBLISH_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { savedAt?: unknown; catalog?: unknown };
+    if (
+      typeof parsed.savedAt !== 'number' ||
+      Date.now() - parsed.savedAt > RECENT_PUBLISH_TTL_MS
+    ) {
+      clearRecentPublishedCatalog();
+      return null;
+    }
+    return parseCatalogJson(parsed.catalog);
+  } catch {
+    clearRecentPublishedCatalog();
+    return null;
   }
 }
 
@@ -480,11 +793,27 @@ export async function fetchAdminCatalogWithSha(
   return { catalog: fallback, sha: null };
 }
 
-/** 從遠端載入正式目錄（管理模式優先讀 GitHub Raw 避免等待 Pages 重建，一般訪客讀同源 ./catalog.json） */
+// 模組載入當下即與 index.html preload 銜接啟動同源 ./catalog.json 抓取，消除等 React 掛載的串行等待
+let earlyStaticCatalogPromise: Promise<CatalogData | null> | null =
+  typeof window !== 'undefined' && typeof fetch === 'function'
+    ? fetch('./catalog.json', { cache: 'no-cache' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((json: unknown) => (json ? parseCatalogJson(json) : null))
+        .catch(() => null)
+    : null;
+
+/** 從遠端載入正式目錄（一般與管理模式啟動皆優先讀同源 ./catalog.json，首次直接複用頂層預抓） */
 export async function fetchRemoteCatalog(
   preferRaw = false,
   throwOnError = false,
 ): Promise<CatalogData> {
+  if (!preferRaw && earlyStaticCatalogPromise) {
+    const preloaded = earlyStaticCatalogPromise;
+    earlyStaticCatalogPromise = null;
+    const data = await preloaded;
+    if (data) return data;
+  }
+
   const urls = preferRaw
     ? [`${CATALOG_RAW_URL}?t=${Date.now()}`, `./catalog.json?t=${Date.now()}`]
     : [`./catalog.json`];
@@ -505,18 +834,25 @@ export async function fetchRemoteCatalog(
   return buildDefaultCatalog();
 }
 
-/** 透過 GAS 代理發布 catalog.json 至 GitHub（使用 text/plain 避開 CORS preflight，支援 baseSha 樂觀鎖） */
+/** 透過 GAS 代理發布 catalog.json 至 GitHub（預設以增量 Patch 合併避免覆蓋他人，重設預設時採 replace） */
 export async function publishCatalogToGas(
   endpoint: string,
   catalog: CatalogData,
-  baseSha?: string | null,
+  patch?: CatalogPatch,
 ): Promise<PublishCatalogResult> {
   const trimmed = endpoint.trim();
   if (!trimmed) {
     throw new Error('尚未設定 GAS 發布網址');
   }
   const body =
-    baseSha !== undefined ? JSON.stringify({ ...catalog, baseSha }) : JSON.stringify(catalog);
+    patch && patch.mode === 'patch'
+      ? JSON.stringify({ mode: 'patch', patch })
+      : JSON.stringify({
+          mode: 'replace',
+          version: 1,
+          templates: catalog.templates,
+          shapeDecos: catalog.shapeDecos,
+        });
   let res: Response;
   try {
     res = await fetchWithTimeout(
@@ -541,29 +877,33 @@ export async function publishCatalogToGas(
     commitUrl?: string;
     sha?: string | null;
     commitSha?: string;
-    conflict?: boolean;
-    remoteSha?: string | null;
+    catalog?: unknown;
+    recreatedLabels?: unknown;
   };
   try {
     parsed = JSON.parse(text) as typeof parsed;
   } catch {
     throw new Error(`GAS 回應格式異常（HTTP ${res.status}）`);
   }
-  if (parsed.conflict) {
-    return {
-      conflict: true,
-      remoteSha: typeof parsed.remoteSha === 'string' ? parsed.remoteSha : null,
-      error:
-        parsed.error ||
-        '線上目錄已被其他人更新，請先點「還原線上版」載入最新版本後再重新套用修改',
-    };
-  }
   if (!res.ok || !parsed.ok) {
     throw new Error(parsed.error || `發布失敗（HTTP ${res.status}）`);
   }
+  let mergedCatalog: CatalogData | undefined;
+  if (parsed.catalog !== undefined) {
+    try {
+      mergedCatalog = parseCatalogJson(parsed.catalog);
+    } catch {
+      // 若回應目錄異常仍維持發布成功，僅不覆蓋前端狀態
+    }
+  }
+  const recreatedLabels = Array.isArray(parsed.recreatedLabels)
+    ? parsed.recreatedLabels.filter((x): x is string => typeof x === 'string' && x.length > 0)
+    : [];
   return {
     commitUrl: parsed.commitUrl,
     sha: typeof parsed.sha === 'string' ? parsed.sha : null,
     commitSha: parsed.commitSha,
+    ...(mergedCatalog ? { catalog: mergedCatalog } : {}),
+    recreatedLabels,
   };
 }

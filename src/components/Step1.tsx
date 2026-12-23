@@ -53,7 +53,7 @@ const SAMPLE_ROWS: Record<string, string>[] = [
   { 姓名: '李思穎', 單位: '營運規劃部', 職稱: '副理', 編號: '006' },
 ];
 
-function TemplateThumb({
+const TemplateThumb = React.memo(function TemplateThumb({
   badgeConfig,
   data,
 }: {
@@ -86,7 +86,7 @@ function TemplateThumb({
       </div>
     </div>
   );
-}
+});
 
 function readWorkbookRawRows(
   xlsx: typeof XLSXType,

@@ -16,9 +16,11 @@ import type { BadgeConfig, CatalogData } from '../types.ts';
 import {
   CATALOG_PUBLISH_URL,
   getCatalogPublishEndpoint,
+  isCatalogPatchEmpty,
   publishCatalogToGas,
   setCatalogPublishEndpoint,
   syncPreviewDataForConfig,
+  type CatalogPatch,
 } from '../utils/catalog.ts';
 
 export type AdminEditTarget =
@@ -50,8 +52,8 @@ interface Props {
   onStartSaveCurrentAsTemplate: () => void;
   onRestoreRemote: () => Promise<boolean>;
   onRestoreBuiltin: () => void;
-  getBaseSha: () => string | null;
-  onPublished: (publishedRev: number, nextSha?: string | null) => boolean;
+  getCatalogPatch: () => CatalogPatch;
+  onPublished: (publishedRev: number, mergedCatalog?: CatalogData) => boolean;
   onExitAdmin: () => void;
 }
 
@@ -160,7 +162,7 @@ export default function AdminBar({
   onStartSaveCurrentAsTemplate,
   onRestoreRemote,
   onRestoreBuiltin,
-  getBaseSha,
+  getCatalogPatch,
   onPublished,
   onExitAdmin,
 }: Props) {
@@ -245,28 +247,27 @@ export default function AdminBar({
       });
       return;
     }
+    const patch = getCatalogPatch();
+    if (isCatalogPatchEmpty(patch)) {
+      setNotice({ type: 'ok', text: '目前沒有尚未發布的變更。' });
+      return;
+    }
     const revAtStart = catalogRev;
     setPublishing(true);
     setNotice(null);
     try {
-      const knownBaseSha = getBaseSha();
-      const res = await publishCatalogToGas(endpoint, catalog, knownBaseSha ?? undefined);
+      const res = await publishCatalogToGas(endpoint, catalog, patch);
       if (!mountedRef.current) return;
-      if (res.conflict) {
-        setNotice({
-          type: 'err',
-          text:
-            res.error ||
-            '線上目錄已被其他人更新，請先點「還原線上版」載入最新版本後再重新套用修改',
-        });
-        return;
-      }
-      const cleared = onPublished(revAtStart, res.sha ?? null);
+      const cleared = onPublished(revAtStart, res.catalog);
+      const recreatedHint =
+        res.recreatedLabels && res.recreatedLabels.length > 0
+          ? `（「${res.recreatedLabels.join('、')}」先前曾被移除，已依您的編輯重新建立）`
+          : '';
       setNotice({
         type: 'ok',
         text: cleared
-          ? '已發布至 GitHub（約 1–3 分鐘，含建置與快取更新）'
-          : '先前版本已發布至 GitHub，但發布期間有新修改尚未發布，請再按一次「儲存發布」。',
+          ? `已發布至 GitHub（約 1–3 分鐘，含建置與快取更新）${recreatedHint}`
+          : `先前版本已發布至 GitHub${recreatedHint}，但發布期間有新修改尚未發布，請再按一次「儲存發布」。`,
         link: res.commitUrl,
       });
     } catch (err) {
