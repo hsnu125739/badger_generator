@@ -1,6 +1,7 @@
 import { useRef, useLayoutEffect, useState } from 'react';
 import type { BadgeElement, StrokeStyle } from '../types.ts';
 import { buildWavePath } from '../utils/badge.ts';
+import { resolveImageUrl } from '../utils/imageLibrary.ts';
 
 interface Props {
   element: BadgeElement;
@@ -288,7 +289,7 @@ export default function ElementContent({ element, displayText }: Props) {
   }
 
   if (element.type === 'image') {
-    const imageUrl = element.imageUrl;
+    const imageUrl = resolveImageUrl(element.imageUrl);
     const showFallback = !imageUrl || failedUrl === imageUrl;
     const isExternalUrl = Boolean(imageUrl && /^https?:\/\//i.test(imageUrl));
     return (

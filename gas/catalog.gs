@@ -22,7 +22,12 @@ var GITHUB_OWNER = 'hsnu125739';
 var GITHUB_REPO = 'badger_generator';
 var GITHUB_BRANCH = 'main';
 var TARGET_PATH = 'public/catalog.json';
+var IMAGE_INDEX_PATH = 'public/images/index.json';
+var IMAGE_DIR_PREFIX = 'public/images/';
 var MAX_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB
+var MAX_IMAGE_BYTES = 1 * 1024 * 1024; // 單張常用圖片上限 1 MB
+var SAFE_IMAGE_FILE_RE = /^[a-z0-9][a-z0-9_-]{0,60}\.(png|jpe?g|webp|gif|svg)$/i;
+var ALLOWED_IMAGE_EXT_RE = /^(png|jpg|jpeg|webp|gif|svg)$/i;
 
 function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
@@ -248,14 +253,14 @@ function buildGithubHeaders(token) {
   };
 }
 
-function buildContentsUrl() {
+function buildContentsUrl(filePath) {
   return (
     'https://api.github.com/repos/' +
     GITHUB_OWNER +
     '/' +
     GITHUB_REPO +
     '/contents/' +
-    TARGET_PATH
+    (filePath || TARGET_PATH)
   );
 }
 
@@ -265,7 +270,9 @@ function decodeGithubBase64Utf8(content) {
   return Utilities.newBlob(bytes).getDataAsString('UTF-8');
 }
 
-function fetchRemoteCatalogMeta(apiUrl, headers, needContent) {
+function fetchRemoteFileMeta(filePath, headers, needContent) {
+  var targetPath = filePath || TARGET_PATH;
+  var apiUrl = buildContentsUrl(targetPath);
   var getRes = UrlFetchApp.fetch(apiUrl + '?ref=' + GITHUB_BRANCH, {
     method: 'get',
     headers: headers,
@@ -276,13 +283,13 @@ function fetchRemoteCatalogMeta(apiUrl, headers, needContent) {
 
   if (getCode === 200) {
     if (!getBody || !getBody.sha) {
-      return { ok: false, error: '無法取得現有 catalog.json 的 sha（回應格式異常）' };
+      return { ok: false, error: '無法取得現有 ' + targetPath + ' 的 sha（回應格式異常）' };
     }
     if (!needContent) {
       return { ok: true, sha: getBody.sha, text: null };
     }
     if (typeof getBody.content !== 'string') {
-      return { ok: false, error: '無法取得現有 catalog.json 的內容（回應格式異常）' };
+      return { ok: false, error: '無法取得現有 ' + targetPath + ' 的內容（回應格式異常）' };
     }
     return { ok: true, sha: getBody.sha, text: decodeGithubBase64Utf8(getBody.content) };
   }
@@ -292,8 +299,8 @@ function fetchRemoteCatalogMeta(apiUrl, headers, needContent) {
   }
 
   if (getCode === 403 && isTooLargeError(getBody)) {
-    var slashIdx = TARGET_PATH.lastIndexOf('/');
-    var parentDir = slashIdx >= 0 ? TARGET_PATH.slice(0, slashIdx) : '';
+    var slashIdx = targetPath.lastIndexOf('/');
+    var parentDir = slashIdx >= 0 ? targetPath.slice(0, slashIdx) : '';
     var dirUrl =
       'https://api.github.com/repos/' +
       GITHUB_OWNER +
@@ -322,13 +329,13 @@ function fetchRemoteCatalogMeta(apiUrl, headers, needContent) {
     }
     var sha = null;
     for (var i = 0; i < dirBody.length; i++) {
-      if (dirBody[i] && dirBody[i].path === TARGET_PATH && dirBody[i].sha) {
+      if (dirBody[i] && dirBody[i].path === targetPath && dirBody[i].sha) {
         sha = dirBody[i].sha;
         break;
       }
     }
     if (!sha) {
-      return { ok: false, error: '父目錄中找不到 ' + TARGET_PATH + ' 的 sha' };
+      return { ok: false, error: '父目錄中找不到 ' + targetPath + ' 的 sha' };
     }
     if (!needContent) {
       return { ok: true, sha: sha, text: null };
@@ -351,7 +358,9 @@ function fetchRemoteCatalogMeta(apiUrl, headers, needContent) {
       return {
         ok: false,
         error:
-          '讀取大型 catalog.json blob 失敗 (' +
+          '讀取大型 ' +
+          targetPath +
+          ' blob 失敗 (' +
           blobCode +
           ')：' +
           (blobBody && blobBody.message ? blobBody.message : '伺服器回應格式異常'),
@@ -363,11 +372,282 @@ function fetchRemoteCatalogMeta(apiUrl, headers, needContent) {
   return {
     ok: false,
     error:
-      '讀取線上 catalog.json 失敗 (' +
+      '讀取線上 ' +
+      targetPath +
+      ' 失敗 (' +
       getCode +
       ')：' +
       (getBody && getBody.message ? getBody.message : '伺服器回應非 JSON'),
   };
+}
+
+function fetchRemoteCatalogMeta(apiUrl, headers, needContent) {
+  return fetchRemoteFileMeta(TARGET_PATH, headers, needContent);
+}
+
+function parseImageLibraryServer(text) {
+  if (!text) return { version: 1, images: [] };
+  var parsed = safeParseJson(text);
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.images)) {
+    return null;
+  }
+  return { version: 1, images: parsed.images };
+}
+
+function putJsonFile(filePath, headers, obj, sha, message) {
+  var jsonStr = JSON.stringify(obj, null, 2) + '\n';
+  var bytes = Utilities.newBlob(jsonStr, 'application/json').getBytes();
+  var payload = {
+    message: message,
+    branch: GITHUB_BRANCH,
+    content: Utilities.base64Encode(bytes),
+  };
+  if (sha) payload.sha = sha;
+  var res = UrlFetchApp.fetch(buildContentsUrl(filePath), {
+    method: 'put',
+    contentType: 'application/json',
+    headers: headers,
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true,
+  });
+  return { code: res.getResponseCode(), body: safeParseJson(res.getContentText()) };
+}
+
+function handleImageLibraryPost(parsed, token) {
+  var mode = parsed.mode;
+  var cleanBase64 = null;
+  var normExt = null;
+
+  // 在取得鎖之前先完成所有參數與檔案大小檢查
+  if (mode === 'image-upload') {
+    if (!isNonEmptyString(parsed.label)) {
+      return jsonResponse({ ok: false, error: '圖片名稱不可為空' });
+    }
+    if (typeof parsed.ext !== 'string' || !ALLOWED_IMAGE_EXT_RE.test(parsed.ext.trim())) {
+      return jsonResponse({ ok: false, error: '不支援的圖片副檔名（僅支援 png/jpg/webp/gif/svg）' });
+    }
+    if (!isPositiveFiniteNumber(parsed.width) || !isPositiveFiniteNumber(parsed.height)) {
+      return jsonResponse({ ok: false, error: '圖片寬高必須為正數' });
+    }
+    if (typeof parsed.base64 !== 'string' || !parsed.base64.trim()) {
+      return jsonResponse({ ok: false, error: '缺少圖片內容' });
+    }
+    cleanBase64 = parsed.base64.replace(/\s+/g, '');
+    var decodedBytes;
+    try {
+      decodedBytes = Utilities.base64Decode(cleanBase64);
+    } catch (decErr) {
+      return jsonResponse({ ok: false, error: '圖片 Base64 編碼無效' });
+    }
+    if (!decodedBytes || decodedBytes.length === 0) {
+      return jsonResponse({ ok: false, error: '圖片內容為空' });
+    }
+    if (decodedBytes.length > MAX_IMAGE_BYTES) {
+      return jsonResponse({
+        ok: false,
+        error:
+          '圖片超過 1MB 大小上限（約 ' +
+          (decodedBytes.length / (1024 * 1024)).toFixed(2) +
+          ' MB）',
+      });
+    }
+    normExt = parsed.ext.trim().toLowerCase();
+    if (normExt === 'jpeg') normExt = 'jpg';
+  } else if (mode === 'image-rename') {
+    if (!isNonEmptyString(parsed.id) || !isNonEmptyString(parsed.label)) {
+      return jsonResponse({ ok: false, error: '缺少圖片 id 或新名稱' });
+    }
+  } else if (mode === 'image-reorder') {
+    var orderErr = validateStringArray(parsed.order, 'order');
+    if (orderErr) return jsonResponse({ ok: false, error: orderErr });
+  } else if (mode === 'image-delete') {
+    if (!isNonEmptyString(parsed.id)) {
+      return jsonResponse({ ok: false, error: '缺少要刪除的圖片 id' });
+    }
+  }
+
+  var lock = LockService.getScriptLock();
+  var locked = false;
+  try {
+    try {
+      lock.waitLock(15000);
+      locked = true;
+    } catch (lockErr) {
+      return jsonResponse({ ok: false, error: '目前有其他更新作業進行中，請稍後再試' });
+    }
+
+    var headers = buildGithubHeaders(token);
+
+    if (mode === 'image-upload') {
+      var rawId = String(Utilities.getUuid()).replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 12);
+      var id = 'img-' + rawId;
+      var file = id + '.' + normExt;
+      if (!SAFE_IMAGE_FILE_RE.test(file)) {
+        return jsonResponse({ ok: false, error: '產生的圖片檔名無效' });
+      }
+      // 1. 先寫入獨立圖檔 public/images/<file>
+      var imgPutRes = UrlFetchApp.fetch(buildContentsUrl(IMAGE_DIR_PREFIX + file), {
+        method: 'put',
+        contentType: 'application/json',
+        headers: headers,
+        payload: JSON.stringify({
+          message: '新增常用圖片 ' + file,
+          branch: GITHUB_BRANCH,
+          content: cleanBase64,
+        }),
+        muteHttpExceptions: true,
+      });
+      var imgCode = imgPutRes.getResponseCode();
+      var imgBody = safeParseJson(imgPutRes.getContentText());
+      if (imgCode !== 200 && imgCode !== 201) {
+        return jsonResponse({
+          ok: false,
+          error:
+            '上傳圖片至 GitHub 失敗 (' +
+            imgCode +
+            ')：' +
+            (imgBody && imgBody.message ? imgBody.message : '未知錯誤'),
+        });
+      }
+
+      // 2. 寫入 public/images/index.json（遇 409 重試一次）
+      var newItem = {
+        id: id,
+        label: parsed.label.trim(),
+        file: file,
+        width: Math.round(parsed.width),
+        height: Math.round(parsed.height),
+      };
+      for (var attempt = 0; attempt < 2; attempt++) {
+        var idxMeta = fetchRemoteFileMeta(IMAGE_INDEX_PATH, headers, true);
+        if (!idxMeta.ok) return jsonResponse({ ok: false, error: idxMeta.error });
+        var lib = idxMeta.sha ? parseImageLibraryServer(idxMeta.text) : { version: 1, images: [] };
+        if (!lib) return jsonResponse({ ok: false, error: '線上圖片庫索引結構異常' });
+        lib.images.push(newItem);
+        var putIdx = putJsonFile(
+          IMAGE_INDEX_PATH,
+          headers,
+          lib,
+          idxMeta.sha,
+          '更新常用圖片庫索引（新增 ' + newItem.label + '）',
+        );
+        if (putIdx.code === 409 && attempt === 0) continue;
+        if (putIdx.code !== 200 && putIdx.code !== 201) {
+          return jsonResponse({
+            ok: false,
+            error:
+              '更新圖片庫索引失敗 (' +
+              putIdx.code +
+              ')：' +
+              (putIdx.body && putIdx.body.message ? putIdx.body.message : '未知錯誤'),
+          });
+        }
+        return jsonResponse({ ok: true, item: newItem, library: lib });
+      }
+      return jsonResponse({ ok: false, error: '更新圖片庫索引發生衝突，請稍後再試' });
+    }
+
+    if (mode === 'image-rename' || mode === 'image-reorder' || mode === 'image-delete') {
+      for (var rAttempt = 0; rAttempt < 2; rAttempt++) {
+        var curMeta = fetchRemoteFileMeta(IMAGE_INDEX_PATH, headers, true);
+        if (!curMeta.ok) return jsonResponse({ ok: false, error: curMeta.error });
+        var curLib = curMeta.sha ? parseImageLibraryServer(curMeta.text) : { version: 1, images: [] };
+        if (!curLib) return jsonResponse({ ok: false, error: '線上圖片庫索引結構異常' });
+
+        var removedFile = null;
+        var commitMsg = '更新常用圖片庫索引';
+
+        if (mode === 'image-rename') {
+          var targetId = parsed.id.trim();
+          var found = false;
+          for (var i = 0; i < curLib.images.length; i++) {
+            if (curLib.images[i] && curLib.images[i].id === targetId) {
+              curLib.images[i].label = parsed.label.trim();
+              found = true;
+              break;
+            }
+          }
+          if (!found) return jsonResponse({ ok: false, error: '找不到指定的圖片項目' });
+          commitMsg = '更名常用圖片為 ' + parsed.label.trim();
+        } else if (mode === 'image-reorder') {
+          var byId = {};
+          for (var b = 0; b < curLib.images.length; b++) {
+            byId[curLib.images[b].id] = curLib.images[b];
+          }
+          var ordered = [];
+          var seen = {};
+          for (var o = 0; o < parsed.order.length; o++) {
+            var oid = parsed.order[o];
+            if (Object.prototype.hasOwnProperty.call(byId, oid) && !seen[oid]) {
+              ordered.push(byId[oid]);
+              seen[oid] = true;
+            }
+          }
+          for (var k = 0; k < curLib.images.length; k++) {
+            if (!seen[curLib.images[k].id]) ordered.push(curLib.images[k]);
+          }
+          curLib.images = ordered;
+          commitMsg = '調整常用圖片庫順序';
+        } else if (mode === 'image-delete') {
+          var delId = parsed.id.trim();
+          var remaining = [];
+          for (var d = 0; d < curLib.images.length; d++) {
+            if (curLib.images[d] && curLib.images[d].id === delId) {
+              removedFile = curLib.images[d].file;
+            } else {
+              remaining.push(curLib.images[d]);
+            }
+          }
+          if (!removedFile) {
+            return jsonResponse({ ok: true, library: curLib });
+          }
+          curLib.images = remaining;
+          commitMsg = '刪除常用圖片 ' + removedFile;
+        }
+
+        var writeRes = putJsonFile(IMAGE_INDEX_PATH, headers, curLib, curMeta.sha, commitMsg);
+        if (writeRes.code === 409 && rAttempt === 0) continue;
+        if (writeRes.code !== 200 && writeRes.code !== 201) {
+          return jsonResponse({
+            ok: false,
+            error:
+              '更新圖片庫索引失敗 (' +
+              writeRes.code +
+              ')：' +
+              (writeRes.body && writeRes.body.message ? writeRes.body.message : '未知錯誤'),
+          });
+        }
+
+        // 刪除索引後再清理對應靜態檔（僅限白名單檔名，404 視為已刪）
+        if (removedFile && SAFE_IMAGE_FILE_RE.test(removedFile)) {
+          var imgPath = IMAGE_DIR_PREFIX + removedFile;
+          var fileMeta = fetchRemoteFileMeta(imgPath, headers, false);
+          if (fileMeta.ok && fileMeta.sha) {
+            UrlFetchApp.fetch(buildContentsUrl(imgPath), {
+              method: 'delete',
+              contentType: 'application/json',
+              headers: headers,
+              payload: JSON.stringify({
+                message: '移除已刪除的常用圖片檔 ' + removedFile,
+                branch: GITHUB_BRANCH,
+                sha: fileMeta.sha,
+              }),
+              muteHttpExceptions: true,
+            });
+          }
+        }
+
+        return jsonResponse({ ok: true, library: curLib });
+      }
+      return jsonResponse({ ok: false, error: '更新圖片庫索引發生衝突，請稍後再試' });
+    }
+
+    return jsonResponse({ ok: false, error: '不支援的圖片庫操作模式' });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: String(err && err.message ? err.message : err) });
+  } finally {
+    if (locked) lock.releaseLock();
+  }
 }
 
 function doGet(e) {
@@ -376,7 +656,25 @@ function doGet(e) {
     if (!token) {
       return jsonResponse({ ok: false, error: 'GAS 尚未設定指令碼屬性 GITHUB_TOKEN' });
     }
-    var meta = fetchRemoteCatalogMeta(buildContentsUrl(), buildGithubHeaders(token), true);
+    var target = e && e.parameter && e.parameter.target ? String(e.parameter.target) : 'catalog';
+    var headers = buildGithubHeaders(token);
+
+    if (target === 'images') {
+      var imgMeta = fetchRemoteFileMeta(IMAGE_INDEX_PATH, headers, true);
+      if (!imgMeta.ok) {
+        return jsonResponse({ ok: false, error: imgMeta.error });
+      }
+      if (imgMeta.sha === null) {
+        return jsonResponse({ ok: true, sha: null, library: { version: 1, images: [] } });
+      }
+      var parsedLib = parseImageLibraryServer(imgMeta.text);
+      if (!parsedLib) {
+        return jsonResponse({ ok: false, error: '線上 images/index.json 內容無法解析為圖片庫 JSON' });
+      }
+      return jsonResponse({ ok: true, sha: imgMeta.sha, library: parsedLib });
+    }
+
+    var meta = fetchRemoteFileMeta(TARGET_PATH, headers, true);
     if (!meta.ok) {
       return jsonResponse({ ok: false, error: meta.error });
     }
@@ -451,6 +749,16 @@ function doPost(e) {
   var parsed = safeParseJson(raw);
   if (!parsed || typeof parsed !== 'object') {
     return jsonResponse({ ok: false, error: 'JSON 內容無法解析' });
+  }
+
+  // 常用圖片庫操作（public/images/* 與 public/images/index.json）
+  if (
+    parsed.mode === 'image-upload' ||
+    parsed.mode === 'image-rename' ||
+    parsed.mode === 'image-reorder' ||
+    parsed.mode === 'image-delete'
+  ) {
+    return handleImageLibraryPost(parsed, token);
   }
 
   var isPatchMode = parsed.mode === 'patch';

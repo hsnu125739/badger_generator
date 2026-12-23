@@ -26,6 +26,12 @@ import {
 } from '../src/utils/badge.ts';
 import type { BadgeElement } from '../src/types.ts';
 import {
+  getLibraryImageUrl,
+  parseImageLibraryJson,
+  registerRecentImagePreview,
+  resolveImageUrl,
+} from '../src/utils/imageLibrary.ts';
+import {
   BG_TEXTURE_PRESETS,
   buildBackgroundSvg,
   createDefaultBgPattern,
@@ -1400,5 +1406,31 @@ describe('目錄增量 Patch 化簡與合併（規則 1）', () => {
       catalog.shapeDecos.map((d) => d.id),
       ['d1', 'da', 'db'],
     );
+  });
+});
+
+describe('常用圖片庫解析與預覽路徑', () => {
+  it('parseImageLibraryJson 過濾非法檔名（防路徑穿越）與重複 ID', () => {
+    const parsed = parseImageLibraryJson({
+      version: 1,
+      images: [
+        { id: 'img-1', label: '大會 Logo', file: 'img-1.png', width: 200, height: 100 },
+        { id: 'img-1', label: '重複 ID', file: 'img-dup.png', width: 50, height: 50 },
+        { id: 'img-bad', label: '路徑穿越', file: '../secret.png', width: 50, height: 50 },
+        { id: 'img-bad2', label: '非法副檔名', file: 'evil.html', width: 50, height: 50 },
+      ],
+    });
+    assert.equal(parsed.images.length, 1);
+    assert.equal(parsed.images[0].file, 'img-1.png');
+    assert.equal(getLibraryImageUrl(parsed.images[0].file), './images/img-1.png');
+  });
+
+  it('registerRecentImagePreview 讓剛上傳的 ./images/... 立即可解析為 Data URL', () => {
+    const url = getLibraryImageUrl('img-fresh.png');
+    assert.equal(resolveImageUrl(url), './images/img-fresh.png');
+    registerRecentImagePreview('img-fresh.png', 'data:image/png;base64,AAA');
+    assert.equal(resolveImageUrl(url), 'data:image/png;base64,AAA');
+    // 非圖庫路徑不受影響
+    assert.equal(resolveImageUrl('data:image/png;base64,BBB'), 'data:image/png;base64,BBB');
   });
 });

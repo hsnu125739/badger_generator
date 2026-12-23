@@ -15,12 +15,19 @@ import {
   Circle,
   Triangle,
   Waves,
+  Upload,
+  Plus,
+  Pencil,
+  Trash2,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import type {
   AppState,
   BadgeConfig,
   BadgeElement,
   CatalogShapeDeco,
+  ImageLibraryItem,
   PrintConfig,
   ShapeKind,
 } from '../types.ts';
@@ -42,6 +49,17 @@ import {
   type ResizeRect,
 } from '../utils/badge.ts';
 import { EXTENDED_FONT_OPTIONS, type FontOption } from '../utils/fonts.ts';
+import {
+  deleteLibraryImageInGas,
+  extractUploadableImage,
+  fetchAdminImageLibrary,
+  fetchImageLibrary,
+  getLibraryImageUrl,
+  renameLibraryImageInGas,
+  reorderLibraryImagesInGas,
+  resolveImageUrl,
+  uploadLibraryImageToGas,
+} from '../utils/imageLibrary.ts';
 
 interface Props {
   state: AppState;
@@ -156,6 +174,11 @@ export default function Step2({
   const [displayPxPerMm, setDisplayPxPerMm] = useState(getDisplayPxPerMm);
   const [showGuides, setShowGuides] = useState(true);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
+  const [imageMenuOpen, setImageMenuOpen] = useState(false);
+  const [libraryImages, setLibraryImages] = useState<ImageLibraryItem[] | null>(null);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryBusy, setLibraryBusy] = useState(false);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
   const [snapGuides, setSnapGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
   const [elementDraft, setElementDraft] = useState<{
     id: string;
@@ -174,6 +197,9 @@ export default function Step2({
   });
   const viewportRef = useRef<HTMLDivElement>(null);
   const shapeMenuRef = useRef<HTMLDivElement>(null);
+  const imageMenuRef = useRef<HTMLDivElement>(null);
+  const localImageInputRef = useRef<HTMLInputElement>(null);
+  const libraryUploadInputRef = useRef<HTMLInputElement>(null);
   const badgeConfigRef = useRef(badgeConfig);
   const printConfigRef = useRef(printConfig);
   const dragMovedRef = useRef(false);
@@ -188,27 +214,51 @@ export default function Step2({
     [customFonts],
   );
 
-  // 點擊外部或 Esc 關閉形狀選擇選單
+  // 點擊外部或 Esc 關閉形狀／圖片選擇選單
   useEffect(() => {
-    if (!shapeMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (shapeMenuRef.current && !shapeMenuRef.current.contains(e.target as Node)) {
+    if (!shapeMenuOpen && !imageMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (shapeMenuOpen && shapeMenuRef.current && !shapeMenuRef.current.contains(target)) {
         setShapeMenuOpen(false);
+      }
+      if (imageMenuOpen && imageMenuRef.current && !imageMenuRef.current.contains(target)) {
+        setImageMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
         setShapeMenuOpen(false);
+        setImageMenuOpen(false);
       }
     };
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [shapeMenuOpen]);
+  }, [shapeMenuOpen, imageMenuOpen]);
+
+  // 首次點開圖片選單才按需載入 ./images/index.json（首頁零負擔）
+  useEffect(() => {
+    if (!imageMenuOpen || libraryImages !== null) return;
+    let active = true;
+    setLibraryLoading(true);
+    setLibraryError(null);
+    void fetchImageLibrary(isAdminMode)
+      .then((lib) => {
+        if (!active) return;
+        setLibraryImages(lib.images);
+      })
+      .finally(() => {
+        if (active) setLibraryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [imageMenuOpen, libraryImages, isAdminMode]);
 
   const syncHistoryCounts = useCallback(() => {
     setHistoryCounts({
@@ -598,11 +648,146 @@ export default function Step2({
         elements: normalizeZOrder([...prev.elements, newElement]),
       }));
       setSelectedId(newElement.id);
+      setImageMenuOpen(false);
     } catch (err) {
       setTemplateMsg({
         type: 'err',
         text: err instanceof Error ? err.message : '讀取圖片失敗',
       });
+    }
+  };
+
+  const handleInsertLibraryImage = (item: ImageLibraryItem) => {
+    const curW = badgeConfigRef.current.width * SCALE;
+    const curH = badgeConfigRef.current.height * SCALE;
+    // 常用小圖／Logo 預設最多佔畫布 45%（不放大超過原尺寸），置中插入方便微調
+    const initialScale = Math.min(1, (curW * 0.45) / item.width, (curH * 0.45) / item.height);
+    const w = Math.max(8, Math.round(item.width * initialScale * 10) / 10);
+    const h = Math.max(8, Math.round(item.height * initialScale * 10) / 10);
+    const newElement = createBadgeElement({
+      type: 'image',
+      content: item.label,
+      x: Math.round(((curW - w) / 2) * 10) / 10,
+      y: Math.round(((curH - h) / 2) * 10) / 10,
+      width: w,
+      height: h,
+      imageUrl: getLibraryImageUrl(item.file),
+      zIndex: badgeConfigRef.current.elements.length + 1,
+      scale: initialScale,
+      origWidth: item.width,
+      origHeight: item.height,
+    });
+    commitBadgeConfig((prev) => ({
+      ...prev,
+      elements: normalizeZOrder([...prev.elements, newElement]),
+    }));
+    setSelectedId(newElement.id);
+    setImageMenuOpen(false);
+  };
+
+  const handleAdminUploadLibraryImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || libraryBusy) return;
+    setLibraryError(null);
+    try {
+      const { dataUrl, width, height } = await readImageFile(file);
+      const { ext, base64 } = extractUploadableImage(file, dataUrl);
+      const defaultName = file.name.replace(/\.[^.]+$/, '').trim() || '常用圖片';
+      const label = window.prompt('請輸入這張常用圖片的顯示名稱：', defaultName);
+      if (label === null) return;
+      setLibraryBusy(true);
+      const { library } = await uploadLibraryImageToGas({
+        label: label.trim() || defaultName,
+        ext,
+        base64,
+        width,
+        height,
+        dataUrl,
+      });
+      setLibraryImages(library.images);
+      setTemplateMsg({
+        type: 'ok',
+        text: `已新增常用圖片「${label.trim() || defaultName}」（約 1–3 分鐘對所有人生效）`,
+      });
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : '上傳常用圖片失敗');
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const handleAdminSyncLibrary = async () => {
+    if (libraryBusy) return;
+    setLibraryBusy(true);
+    setLibraryError(null);
+    try {
+      const lib = await fetchAdminImageLibrary();
+      setLibraryImages(lib.images);
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : '同步圖庫失敗');
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const handleAdminRenameLibraryImage = async (item: ImageLibraryItem) => {
+    if (libraryBusy) return;
+    const next = window.prompt('修改常用圖片名稱：', item.label);
+    if (next === null) return;
+    const trimmed = next.trim();
+    if (!trimmed || trimmed === item.label) return;
+    setLibraryBusy(true);
+    setLibraryError(null);
+    try {
+      const lib = await renameLibraryImageInGas(item.id, trimmed);
+      setLibraryImages(lib.images);
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : '更名失敗');
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const handleAdminMoveLibraryImage = async (id: string, dir: -1 | 1) => {
+    if (libraryBusy || !libraryImages) return;
+    const idx = libraryImages.findIndex((x) => x.id === id);
+    const nextIdx = idx + dir;
+    if (idx === -1 || nextIdx < 0 || nextIdx >= libraryImages.length) return;
+    const reordered = [...libraryImages];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(nextIdx, 0, moved);
+    setLibraryBusy(true);
+    setLibraryError(null);
+    try {
+      const lib = await reorderLibraryImagesInGas(reordered.map((x) => x.id));
+      setLibraryImages(lib.images);
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : '調整順序失敗');
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const handleAdminDeleteLibraryImage = async (item: ImageLibraryItem) => {
+    if (libraryBusy) return;
+    if (
+      !window.confirm(
+        `確定要從常用圖庫刪除「${item.label}」嗎？（已引用此圖片的現有模板可能會無法顯示該圖片）`,
+      )
+    ) {
+      return;
+    }
+    setLibraryBusy(true);
+    setLibraryError(null);
+    try {
+      const lib = await deleteLibraryImageInGas(item.id);
+      setLibraryImages(lib.images);
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : '刪除圖片失敗');
+    } finally {
+      setLibraryBusy(false);
     }
   };
 
@@ -686,21 +871,198 @@ export default function Step2({
           <Database size={18} />
           <span className="text-[10px] font-medium">資料</span>
         </button>
-        <label
-          className="flex flex-col items-center justify-center gap-0.5 w-14 lg:w-full py-1.5 lg:py-2 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-xl transition-colors cursor-pointer"
-          title="插入圖片物件"
-          aria-label="插入圖片物件"
-        >
-          <ImageIcon size={18} />
-          <span className="text-[10px] font-medium">圖片</span>
-          <input type="file" accept="image/*" className="hidden" onChange={handleImageElementUpload} />
-        </label>
+        {/* 圖片選單（上傳本機圖片 ＋ 常用圖片庫） */}
+        <div className="relative lg:w-full" ref={imageMenuRef}>
+          <input
+            ref={localImageInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={handleImageElementUpload}
+          />
+          {isAdminMode && (
+            <input
+              ref={libraryUploadInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+              className="hidden"
+              onChange={handleAdminUploadLibraryImage}
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setShapeMenuOpen(false);
+              setImageMenuOpen((v) => !v);
+            }}
+            aria-expanded={imageMenuOpen}
+            aria-label="插入圖片物件"
+            title="插入圖片（上傳本機或挑選常用圖庫）"
+            className={`flex flex-col items-center justify-center gap-0.5 w-14 lg:w-full py-1.5 lg:py-2 rounded-xl transition-colors cursor-pointer ${
+              imageMenuOpen
+                ? 'bg-indigo-50 text-indigo-700'
+                : 'text-slate-600 hover:text-indigo-700 hover:bg-indigo-50'
+            }`}
+          >
+            <ImageIcon size={18} />
+            <span className="text-[10px] font-medium">圖片</span>
+          </button>
+
+          {imageMenuOpen && (
+            <div
+              role="dialog"
+              aria-label="插入圖片"
+              className="absolute top-full lg:top-0 left-1/2 -translate-x-1/2 lg:translate-x-0 lg:left-full mt-1.5 lg:mt-0 lg:ml-2 w-[min(18rem,calc(100vw-1rem))] lg:w-72 bg-white border border-slate-200 rounded-xl shadow-xl p-2.5 z-[9999] space-y-2.5"
+            >
+              <button
+                type="button"
+                onClick={() => localImageInputRef.current?.click()}
+                className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors cursor-pointer shadow-xs"
+              >
+                <Upload size={14} />
+                <span>上傳本機圖片…</span>
+              </button>
+
+              <div className="border-t border-slate-100 pt-2 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-600">常用圖片庫</span>
+                  {isAdminMode && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={libraryBusy}
+                        onClick={handleAdminSyncLibrary}
+                        title="從 GitHub 同步最新常用圖庫"
+                        aria-label="同步常用圖庫"
+                        className="p-1 rounded text-amber-800 hover:bg-amber-100 disabled:opacity-40 cursor-pointer"
+                      >
+                        <RefreshCw size={12} className={libraryBusy ? 'animate-spin' : ''} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={libraryBusy}
+                        onClick={() => libraryUploadInputRef.current?.click()}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-[10px] font-semibold text-amber-900 cursor-pointer"
+                      >
+                        <Plus size={11} />
+                        <span>新增圖庫圖片</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {libraryError && (
+                  <p role="alert" className="text-[11px] text-rose-600 bg-rose-50 border border-rose-200 rounded-md px-2 py-1">
+                    {libraryError}
+                  </p>
+                )}
+
+                {libraryLoading ? (
+                  <div className="py-5 flex items-center justify-center gap-1.5 text-xs text-slate-400">
+                    <Loader2 size={14} className="animate-spin" />
+                    <span>載入圖片庫中…</span>
+                  </div>
+                ) : !libraryImages || libraryImages.length === 0 ? (
+                  <p className="py-4 text-center text-[11px] text-slate-400">
+                    {isAdminMode
+                      ? '尚無常用圖片，可點上方「新增圖庫圖片」上傳（單張上限 1 MB）'
+                      : '目前尚無常用圖片'}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-3 gap-1.5 max-h-60 overflow-y-auto thin-scroll pr-0.5">
+                    {libraryImages.map((item, idx) => (
+                      <div key={item.id} className="flex flex-col items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={libraryBusy}
+                          onClick={() => handleInsertLibraryImage(item)}
+                          title={`插入「${item.label}」（${item.width}×${item.height}）`}
+                          className="group w-full flex flex-col items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <span
+                            className="w-full h-12 rounded-md border border-slate-200 group-hover:border-indigo-400 overflow-hidden flex items-center justify-center p-1 transition-colors"
+                            style={{
+                              backgroundColor: '#f1f5f9',
+                              backgroundImage:
+                                'linear-gradient(45deg, #e2e8f0 25%, transparent 25%, transparent 75%, #e2e8f0 75%, #e2e8f0), linear-gradient(45deg, #e2e8f0 25%, transparent 25%, transparent 75%, #e2e8f0 75%, #e2e8f0)',
+                              backgroundPosition: '0 0, 5px 5px',
+                              backgroundSize: '10px 10px',
+                            }}
+                          >
+                            <img
+                              src={resolveImageUrl(getLibraryImageUrl(item.file))}
+                              alt={item.label}
+                              loading="lazy"
+                              decoding="async"
+                              className="max-w-full max-h-full object-contain pointer-events-none"
+                            />
+                          </span>
+                          <span className="text-[10px] leading-tight text-slate-600 group-hover:text-indigo-700 truncate w-full text-center">
+                            {item.label}
+                          </span>
+                        </button>
+
+                        {isAdminMode && (
+                          <div className="flex items-center justify-center gap-0.5 bg-amber-50 border border-amber-200 rounded px-0.5 py-0.5 w-full">
+                            <button
+                              type="button"
+                              disabled={libraryBusy}
+                              onClick={() => handleAdminRenameLibraryImage(item)}
+                              title={`改名「${item.label}」`}
+                              aria-label={`改名圖片「${item.label}」`}
+                              className="p-0.5 text-amber-800 hover:bg-amber-200/70 rounded disabled:opacity-30 cursor-pointer"
+                            >
+                              <Pencil size={10} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={libraryBusy || idx === 0}
+                              onClick={() => handleAdminMoveLibraryImage(item.id, -1)}
+                              title="往前移動"
+                              aria-label={`前移圖片「${item.label}」`}
+                              className="p-0.5 text-amber-800 hover:bg-amber-200/70 rounded disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                            >
+                              <ChevronLeft size={10} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={libraryBusy || idx === libraryImages.length - 1}
+                              onClick={() => handleAdminMoveLibraryImage(item.id, 1)}
+                              title="往後移動"
+                              aria-label={`後移圖片「${item.label}」`}
+                              className="p-0.5 text-amber-800 hover:bg-amber-200/70 rounded disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                            >
+                              <ChevronRight size={10} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={libraryBusy}
+                              onClick={() => handleAdminDeleteLibraryImage(item)}
+                              title={`刪除「${item.label}」`}
+                              aria-label={`刪除圖片「${item.label}」`}
+                              className="p-0.5 text-rose-600 hover:bg-rose-100 rounded disabled:opacity-30 cursor-pointer"
+                            >
+                              <Trash2 size={10} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* 形狀選單 */}
         <div className="relative lg:w-full" ref={shapeMenuRef}>
           <button
             type="button"
-            onClick={() => setShapeMenuOpen((v) => !v)}
+            onClick={() => {
+              setImageMenuOpen(false);
+              setShapeMenuOpen((v) => !v);
+            }}
             aria-expanded={shapeMenuOpen}
             aria-label="新增形狀"
             title="新增形狀"

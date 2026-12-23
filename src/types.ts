@@ -142,3 +142,16 @@ export interface CatalogData {
   templates: CatalogTemplate[];
   shapeDecos: CatalogShapeDeco[];
 }
+
+export interface ImageLibraryItem {
+  id: string;
+  label: string;
+  file: string; // public/images/ 下的單一檔名（如 img-abc123.png）
+  width: number; // 原始像素寬度
+  height: number; // 原始像素高度
+}
+
+export interface ImageLibraryData {
+  version: 1;
+  images: ImageLibraryItem[];
+}
