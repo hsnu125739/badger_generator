@@ -306,6 +306,7 @@ export default function ElementContent({ element, displayText }: Props) {
           <img
             src={imageUrl}
             alt={element.content || '圖片物件'}
+            decoding="async"
             crossOrigin={isExternalUrl ? 'anonymous' : undefined}
             onError={() => setFailedUrl(imageUrl ?? null)}
             style={{

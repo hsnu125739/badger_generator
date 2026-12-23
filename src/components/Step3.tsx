@@ -521,6 +521,16 @@ export default function Step3({ state, updateState }: Props) {
     });
   };
 
+  const pdfPrefetchedRef = useRef(false);
+  const prefetchPdfDeps = () => {
+    if (pdfPrefetchedRef.current) return;
+    const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (conn?.saveData) return;
+    pdfPrefetchedRef.current = true;
+    void import('jspdf');
+    void import('html2canvas');
+  };
+
   const generatePDF = async () => {
     if (!canExport || isGenerating || isPreparingPrint) return;
     setIsGenerating(true);
@@ -1085,6 +1095,8 @@ export default function Step3({ state, updateState }: Props) {
             <div className="flex gap-2">
               <button
                 type="button"
+                onPointerEnter={prefetchPdfDeps}
+                onFocus={prefetchPdfDeps}
                 onClick={generatePDF}
                 disabled={!canExport || isGenerating || isPreparingPrint}
                 className={`flex-1 font-medium py-2 px-3 rounded-xl border transition-colors flex items-center justify-center gap-2 text-xs sm:text-sm ${

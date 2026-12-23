@@ -33,12 +33,12 @@ import {
 import {
   applyCatalogPatch,
   applyTemplateWithColumns,
-  buildDefaultCatalog,
   createEmptyCatalogPatch,
   formatBadgeSizeKey,
   instantiateShapeDeco,
   isCatalogPatchEmpty,
   isDecoMatchingSize,
+  loadDefaultCatalog,
   moveDecoWithinSize,
   packCanvasShapesAsDeco,
   parseCatalogJson,
@@ -49,6 +49,7 @@ import {
 import {
   SHAPE_DECO_PRESETS,
   STARTER_TEMPLATES,
+  buildDefaultCatalog,
   buildShapeDecoElements,
   buildShapeDecoThumbUri,
   buildStarterTemplate,
@@ -1047,8 +1048,11 @@ describe('presets and starter templates', () => {
 });
 
 describe('catalog management', () => {
-  it('buildDefaultCatalog 與 parseCatalogJson 可往返一致', () => {
+  it('buildDefaultCatalog 與 loadDefaultCatalog／parseCatalogJson 可往返一致', async () => {
     const def = buildDefaultCatalog();
+    const asyncDef = await loadDefaultCatalog();
+    assert.equal(asyncDef.templates.length, def.templates.length);
+    assert.equal(asyncDef.shapeDecos.length, def.shapeDecos.length);
     assert.equal(def.templates.length, 6);
     assert.equal(def.shapeDecos.length, 6);
     const parsed = parseCatalogJson(JSON.parse(JSON.stringify(def)));

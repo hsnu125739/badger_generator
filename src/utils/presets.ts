@@ -1,6 +1,9 @@
 import type {
   BadgeConfig,
   BadgeElement,
+  CatalogData,
+  CatalogShapeDeco,
+  CatalogTemplate,
   ShapeKind,
   StrokeStyle,
 } from '../types.ts';
@@ -492,4 +495,28 @@ export function buildStarterTemplate(
       makeText(name.type, name.content, { x: 28, y: h / 2 + 54, width: w - 56, height: 50, fontSize: 34, fontFamily: f, fontWeight: 'bold', letterSpacing: 3, textAlign: 'center', color: '#0f172a' }),
     ]),
   };
+}
+
+/** 依內建 presets 產生預設目錄（僅於離線回退或管理模式「重設預設」時按需動態載入） */
+export function buildDefaultCatalog(): CatalogData {
+  const templates: CatalogTemplate[] = STARTER_TEMPLATES.map((meta) => ({
+    id: meta.id,
+    label: meta.label,
+    badgeConfig: buildStarterTemplate(meta.id, [], DEFAULT_THEME_COLOR),
+    previewData: { ...STARTER_PREVIEW_DATA[meta.id] },
+  }));
+
+  const shapeDecos: CatalogShapeDeco[] = SHAPE_DECO_PRESETS.map((deco) => ({
+    id: deco.id,
+    label: deco.label,
+    baseWidth: 90,
+    baseHeight: 54,
+    elements: normalizeZOrder(
+      buildShapeDecoElements(deco.id, 90, 54, DEFAULT_THEME_COLOR).map(
+        ({ decoId: _d, ...rest }) => rest,
+      ),
+    ),
+  }));
+
+  return { version: 1, templates, shapeDecos };
 }

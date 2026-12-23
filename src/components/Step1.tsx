@@ -320,6 +320,15 @@ export default function Step1({
     showColToast(`已將第 ${targetSheetIdx + 1} 列設為標題列（可自行取消勾選其他列）`);
   };
 
+  const prefetchXlsx = useCallback(() => {
+    if (xlsxRef.current) return;
+    const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (conn?.saveData) return;
+    void import('xlsx').then((mod) => {
+      xlsxRef.current = mod;
+    });
+  }, []);
+
   const processFile = async (file: File) => {
     const seq = ++parseSeqRef.current;
     setLoading(true);
@@ -605,6 +614,8 @@ export default function Step1({
 
           {/* 主資料區：原地切換上傳虛線框 / 已匯入資料表格 */}
           <div
+            onPointerEnter={prefetchXlsx}
+            onDragEnter={prefetchXlsx}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}

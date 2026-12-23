@@ -6,14 +6,6 @@ import type {
   CatalogTemplate,
 } from '../types.ts';
 import { createId, normalizeZOrder, parseTemplateJson } from './badge.ts';
-import { DEFAULT_THEME_COLOR } from './bgPatterns.ts';
-import {
-  SHAPE_DECO_PRESETS,
-  STARTER_PREVIEW_DATA,
-  STARTER_TEMPLATES,
-  buildShapeDecoElements,
-  buildStarterTemplate,
-} from './presets.ts';
 
 /**
  * 部署 gas/catalog.gs 後，將 GAS 網頁應用程式 URL 填入此處即可於 ?edit=true 免設定一鍵發布至 GitHub。
@@ -44,26 +36,10 @@ const FIELD_PATTERNS: { key: string; patterns: string[] }[] = [
   { key: '編號', patterns: ['編號', '座號', '桌號', 'id', 'no', 'code'] },
 ];
 
-/** 依內建 presets 產生預設目錄（作為離線／首次載入／還原預設的單一來源） */
-export function buildDefaultCatalog(): CatalogData {
-  const templates: CatalogTemplate[] = STARTER_TEMPLATES.map((meta) => ({
-    id: meta.id,
-    label: meta.label,
-    badgeConfig: buildStarterTemplate(meta.id, [], DEFAULT_THEME_COLOR),
-    previewData: { ...STARTER_PREVIEW_DATA[meta.id] },
-  }));
-
-  const shapeDecos: CatalogShapeDeco[] = SHAPE_DECO_PRESETS.map((deco) => ({
-    id: deco.id,
-    label: deco.label,
-    baseWidth: 90,
-    baseHeight: 54,
-    elements: normalizeZOrder(
-      buildShapeDecoElements(deco.id, 90, 54, DEFAULT_THEME_COLOR).map(({ decoId: _d, ...rest }) => rest),
-    ),
-  }));
-
-  return { version: 1, templates, shapeDecos };
+/** 按需動態載入內建預設目錄，讓首頁主程式包不必靜態打包 presets.ts */
+export async function loadDefaultCatalog(): Promise<CatalogData> {
+  const { buildDefaultCatalog } = await import('./presets.ts');
+  return buildDefaultCatalog();
 }
 
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -761,7 +737,7 @@ export async function fetchAdminCatalogWithSha(
         };
         if (parsed.ok && 'catalog' in parsed) {
           if (parsed.catalog === null) {
-            return { catalog: buildDefaultCatalog(), sha: null };
+            return { catalog: await loadDefaultCatalog(), sha: null };
           }
           return {
             catalog: parseCatalogJson(parsed.catalog),
@@ -831,7 +807,7 @@ export async function fetchRemoteCatalog(
   if (throwOnError) {
     throw new Error('無法載入線上正式版目錄，請確認網路連線後再試（已保留目前草稿）');
   }
-  return buildDefaultCatalog();
+  return loadDefaultCatalog();
 }
 
 /** 透過 GAS 代理發布 catalog.json 至 GitHub（預設以增量 Patch 合併避免覆蓋他人，重設預設時採 replace） */

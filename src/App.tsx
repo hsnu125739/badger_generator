@@ -23,7 +23,6 @@ import {
   serializeTemplateJson,
 } from './utils/badge.ts';
 import {
-  buildDefaultCatalog,
   clearCatalogDraft,
   clearRecentPublishedCatalog,
   createEmptyCatalogPatch,
@@ -31,6 +30,7 @@ import {
   fetchRemoteCatalog,
   isCatalogPatchEmpty,
   loadCatalogDraft,
+  loadDefaultCatalog,
   loadRecentPublishedCatalog,
   moveDecoWithinSize,
   packCanvasShapesAsDeco,
@@ -173,8 +173,10 @@ export default function App() {
     setCanvasSessionKey((k) => k + 1);
   }, []);
 
-  // 首頁掛載後於瀏覽器閒置時背景預載 Step2／Step3 chunk，讓點擊「下一步」無等待感
+  // 首頁掛載後於瀏覽器閒置時背景預載 Step2／Step3 chunk（尊重節省流量模式），讓點擊「下一步」無等待感
   useEffect(() => {
+    const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (conn?.saveData) return;
     const prefetch = () => {
       void import('./components/Step2.tsx');
       void import('./components/Step3.tsx');
@@ -190,6 +192,18 @@ export default function App() {
     const timer = window.setTimeout(prefetch, 1200);
     return () => window.clearTimeout(timer);
   }, []);
+
+  // 僅於管理模式按需預熱 GAS 兩段網域 TLS 連線（一般訪客零請求），加速「儲存發布」與「還原線上版」
+  useEffect(() => {
+    if (!isAdminMode) return;
+    for (const href of ['https://script.google.com', 'https://script.googleusercontent.com']) {
+      if (document.head.querySelector(`link[rel="preconnect"][href="${href}"]`)) continue;
+      const link = document.createElement('link');
+      link.rel = 'preconnect';
+      link.href = href;
+      document.head.appendChild(link);
+    }
+  }, [isAdminMode]);
 
   // 啟動或切換管理模式時載入目錄（管理模式秒讀草稿／5 分鐘剛發布快取／./catalog.json，不再卡 GAS doGet）
   useEffect(() => {
@@ -727,12 +741,14 @@ export default function App() {
             }}
             onRestoreBuiltin={() => {
               if (catalogLoading) return;
-              const def = buildDefaultCatalog();
-              commitCatalog(() => def, { type: 'replaceAll' });
-              editingTargetRef.current = null;
-              savedUserConfigRef.current = null;
-              setEditingTarget(null);
-              setCanvasSessionKey((k) => k + 1);
+              void loadDefaultCatalog().then((def) => {
+                if (!isAdminModeRef.current) return;
+                commitCatalog(() => def, { type: 'replaceAll' });
+                editingTargetRef.current = null;
+                savedUserConfigRef.current = null;
+                setEditingTarget(null);
+                setCanvasSessionKey((k) => k + 1);
+              });
             }}
             getCatalogPatch={() => catalogPatchRef.current}
             onPublished={(publishedRev, mergedCatalog) => {

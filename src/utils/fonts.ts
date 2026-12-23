@@ -78,6 +78,25 @@ interface LocalFontEntry {
 
 const loadingPromises = new Map<string, Promise<void>>();
 const localFonts = new Map<string, LocalFontEntry>();
+let fontPreconnected = false;
+
+/** 首次需要雲端字型時才注入 preconnect，首頁零多餘連線、步驟 2/3 省一次字型檔 TLS 握手 */
+function ensureFontPreconnect(): void {
+  if (fontPreconnected || typeof document === 'undefined') return;
+  fontPreconnected = true;
+  const targets: { href: string; crossOrigin?: string }[] = [
+    { href: 'https://fonts.googleapis.com' },
+    { href: 'https://fonts.gstatic.com', crossOrigin: 'anonymous' },
+  ];
+  for (const t of targets) {
+    if (document.head.querySelector(`link[rel="preconnect"][href="${t.href}"]`)) continue;
+    const link = document.createElement('link');
+    link.rel = 'preconnect';
+    link.href = t.href;
+    if (t.crossOrigin) link.crossOrigin = t.crossOrigin;
+    document.head.appendChild(link);
+  }
+}
 
 /** 解析 CSS font-family 清單為小寫精確名稱集合，避免子字串誤判觸發 Google Fonts 下載 */
 function parseFontFamilies(fontFamily: string): Set<string> {
@@ -94,6 +113,9 @@ export function ensureFontLoaded(fontFamily: string): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
   const families = parseFontFamilies(fontFamily);
   const matched = GOOGLE_FONT_LINKS.filter((entry) => families.has(entry.match.toLowerCase()));
+  if (matched.length > 0) {
+    ensureFontPreconnect();
+  }
   const pending: Promise<void>[] = [];
 
   for (const entry of matched) {
