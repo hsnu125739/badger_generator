@@ -1,7 +1,10 @@
 import type { ImageLibraryData, ImageLibraryItem } from '../types.ts';
 import { getCatalogPublishEndpoint } from './catalog.ts';
 
-export const MAX_LIBRARY_IMAGE_BYTES = 1 * 1024 * 1024; // 單張圖片上限 1 MB
+export type ImageLibraryBucket = 'images' | 'backgrounds';
+
+export const MAX_LIBRARY_IMAGE_BYTES = 1 * 1024 * 1024; // 單張常用圖片上限 1 MB
+export const MAX_BACKGROUND_IMAGE_BYTES = 2 * 1024 * 1024; // 單張內建背景圖片上限 2 MB
 
 const IMAGE_LIBRARY_RECENT_KEY = 'badge-generator-image-library-recent-v1';
 const IMAGE_PREVIEW_CACHE_KEY = 'badge-generator-image-preview-cache-v1';
@@ -84,14 +87,16 @@ export function resolveImageUrl(url: string | undefined): string | undefined {
   return entry.dataUrl;
 }
 
-/** 驗證上傳檔案副檔名與 1 MB 大小限制，回傳正規化副檔名與純 Base64 內容 */
+/** 驗證上傳檔案副檔名與大小限制，回傳正規化副檔名與純 Base64 內容 */
 export function extractUploadableImage(
   file: File,
   dataUrl: string,
+  maxBytes: number = MAX_LIBRARY_IMAGE_BYTES,
 ): { ext: string; base64: string } {
-  if (file.size > MAX_LIBRARY_IMAGE_BYTES) {
+  if (file.size > maxBytes) {
+    const limitMb = Math.round((maxBytes / (1024 * 1024)) * 10) / 10;
     throw new Error(
-      `圖片超過 1 MB 上限（目前 ${(file.size / (1024 * 1024)).toFixed(2)} MB），請先壓縮或縮小尺寸再上傳`,
+      `圖片超過 ${limitMb} MB 上限（目前 ${(file.size / (1024 * 1024)).toFixed(2)} MB），請先壓縮或縮小尺寸再上傳`,
     );
   }
   const fromMime = MIME_TO_EXT[file.type.toLowerCase()];
@@ -107,18 +112,11 @@ export function extractUploadableImage(
   return { ext, base64: dataUrl.slice(commaIdx + 1) };
 }
 
-/** 驗證並正規化常用圖片庫索引 JSON */
-export function parseImageLibraryJson(raw: unknown): ImageLibraryData {
-  if (typeof raw !== 'object' || raw === null) {
-    throw new Error('圖片庫格式錯誤：內容必須為 JSON 物件');
-  }
-  const obj = raw as Record<string, unknown>;
-  if (!Array.isArray(obj.images)) {
-    throw new Error('圖片庫格式錯誤：缺少 images 陣列');
-  }
+function parseImageItemList(rawList: unknown): ImageLibraryItem[] {
+  if (!Array.isArray(rawList)) return [];
   const seenIds = new Set<string>();
-  const images: ImageLibraryItem[] = [];
-  for (const item of obj.images) {
+  const items: ImageLibraryItem[] = [];
+  for (const item of rawList) {
     if (typeof item !== 'object' || item === null) continue;
     const rec = item as Record<string, unknown>;
     const id = typeof rec.id === 'string' ? rec.id.trim() : '';
@@ -134,9 +132,25 @@ export function parseImageLibraryJson(raw: unknown): ImageLibraryData {
         : 120;
     if (!id || !label || !SAFE_IMAGE_FILE_RE.test(file) || seenIds.has(id)) continue;
     seenIds.add(id);
-    images.push({ id, label, file, width, height });
+    items.push({ id, label, file, width, height });
   }
-  return { version: 1, images };
+  return items;
+}
+
+/** 驗證並正規化常用圖片庫索引 JSON */
+export function parseImageLibraryJson(raw: unknown): ImageLibraryData {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('圖片庫格式錯誤：內容必須為 JSON 物件');
+  }
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.images)) {
+    throw new Error('圖片庫格式錯誤：缺少 images 陣列');
+  }
+  return {
+    version: 1,
+    images: parseImageItemList(obj.images),
+    backgrounds: parseImageItemList(obj.backgrounds),
+  };
 }
 
 export function saveRecentImageLibrary(library: ImageLibraryData): void {
@@ -199,11 +213,11 @@ export async function fetchImageLibrary(isAdminMode = false): Promise<ImageLibra
   }
   try {
     const res = await fetchWithTimeout('./images/index.json', { cache: 'no-cache' }, 10000);
-    if (!res.ok) return { version: 1, images: [] };
+    if (!res.ok) return { version: 1, images: [], backgrounds: [] };
     const json: unknown = await res.json();
     return parseImageLibraryJson(json);
   } catch {
-    return { version: 1, images: [] };
+    return { version: 1, images: [], backgrounds: [] };
   }
 }
 
@@ -227,13 +241,16 @@ export async function fetchAdminImageLibrary(): Promise<ImageLibraryData> {
     throw new Error(parsed.error || '請確認 GAS 已部署支援圖片庫的最新版本');
   }
   const library =
-    parsed.library === null ? { version: 1 as const, images: [] } : parseImageLibraryJson(parsed.library);
+    parsed.library === null
+      ? { version: 1 as const, images: [], backgrounds: [] }
+      : parseImageLibraryJson(parsed.library);
   saveRecentImageLibrary(library);
   return library;
 }
 
 async function postImageActionToGas(
   body: Record<string, unknown>,
+  bucket: ImageLibraryBucket = 'images',
 ): Promise<{ library: ImageLibraryData; item?: ImageLibraryItem }> {
   const endpoint = getCatalogPublishEndpoint();
   if (!endpoint) {
@@ -270,7 +287,7 @@ async function postImageActionToGas(
   saveRecentImageLibrary(library);
   const item =
     parsed.item && typeof parsed.item === 'object'
-      ? library.images.find((x) => x.id === (parsed.item as { id?: string }).id)
+      ? library[bucket].find((x) => x.id === (parsed.item as { id?: string }).id)
       : undefined;
   return { library, ...(item ? { item } : {}) };
 }
@@ -282,15 +299,21 @@ export async function uploadLibraryImageToGas(params: {
   width: number;
   height: number;
   dataUrl: string;
+  bucket?: ImageLibraryBucket;
 }): Promise<{ library: ImageLibraryData; item: ImageLibraryItem }> {
-  const { library, item } = await postImageActionToGas({
-    mode: 'image-upload',
-    label: params.label.trim() || '常用圖片',
-    ext: params.ext,
-    base64: params.base64,
-    width: Math.round(params.width),
-    height: Math.round(params.height),
-  });
+  const bucket: ImageLibraryBucket = params.bucket ?? 'images';
+  const { library, item } = await postImageActionToGas(
+    {
+      mode: 'image-upload',
+      bucket,
+      label: params.label.trim() || (bucket === 'backgrounds' ? '內建背景' : '常用圖片'),
+      ext: params.ext,
+      base64: params.base64,
+      width: Math.round(params.width),
+      height: Math.round(params.height),
+    },
+    bucket,
+  );
   if (!item) {
     throw new Error('上傳完成但未取得圖片項目資訊，請點同步按鈕重新整理');
   }
@@ -301,27 +324,46 @@ export async function uploadLibraryImageToGas(params: {
 export async function renameLibraryImageInGas(
   id: string,
   label: string,
+  bucket: ImageLibraryBucket = 'images',
 ): Promise<ImageLibraryData> {
-  const { library } = await postImageActionToGas({
-    mode: 'image-rename',
-    id,
-    label: label.trim(),
-  });
+  const { library } = await postImageActionToGas(
+    {
+      mode: 'image-rename',
+      bucket,
+      id,
+      label: label.trim(),
+    },
+    bucket,
+  );
   return library;
 }
 
-export async function reorderLibraryImagesInGas(order: string[]): Promise<ImageLibraryData> {
-  const { library } = await postImageActionToGas({
-    mode: 'image-reorder',
-    order,
-  });
+export async function reorderLibraryImagesInGas(
+  order: string[],
+  bucket: ImageLibraryBucket = 'images',
+): Promise<ImageLibraryData> {
+  const { library } = await postImageActionToGas(
+    {
+      mode: 'image-reorder',
+      bucket,
+      order,
+    },
+    bucket,
+  );
   return library;
 }
 
-export async function deleteLibraryImageInGas(id: string): Promise<ImageLibraryData> {
-  const { library } = await postImageActionToGas({
-    mode: 'image-delete',
-    id,
-  });
+export async function deleteLibraryImageInGas(
+  id: string,
+  bucket: ImageLibraryBucket = 'images',
+): Promise<ImageLibraryData> {
+  const { library } = await postImageActionToGas(
+    {
+      mode: 'image-delete',
+      bucket,
+      id,
+    },
+    bucket,
+  );
   return library;
 }

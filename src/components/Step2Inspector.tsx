@@ -30,12 +30,15 @@ import {
   Pencil,
   ChevronLeft,
   ChevronRight,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import type {
   BadgeConfig,
   BadgeElement,
   BgPatternConfig,
   CatalogShapeDeco,
+  ImageLibraryItem,
   PrintConfig,
   ShapeDecoId,
   ShapeKind,
@@ -70,7 +73,18 @@ import {
   instantiateShapeDeco,
   isDecoMatchingSize,
 } from '../utils/catalog.ts';
-import { resolveImageUrl } from '../utils/imageLibrary.ts';
+import {
+  MAX_BACKGROUND_IMAGE_BYTES,
+  deleteLibraryImageInGas,
+  extractUploadableImage,
+  fetchAdminImageLibrary,
+  fetchImageLibrary,
+  getLibraryImageUrl,
+  renameLibraryImageInGas,
+  reorderLibraryImagesInGas,
+  resolveImageUrl,
+  uploadLibraryImageToGas,
+} from '../utils/imageLibrary.ts';
 
 function ShapeDecoThumb({ deco }: { deco: CatalogShapeDeco }) {
   const thumbConfig: BadgeConfig = {
@@ -216,6 +230,12 @@ export default function Step2Inspector({
   const headerRef = useRef<HTMLDivElement>(null);
   const sheetDragCleanupRef = useRef<(() => void) | null>(null);
   const [mobileHeight, setMobileHeight] = useState<number | null>(null);
+  const [bgImagesOpen, setBgImagesOpen] = useState(false);
+  const [bgLibraryImages, setBgLibraryImages] = useState<ImageLibraryItem[] | null>(null);
+  const [bgLibraryLoading, setBgLibraryLoading] = useState(false);
+  const [bgLibraryBusy, setBgLibraryBusy] = useState(false);
+  const [bgLibraryError, setBgLibraryError] = useState<string | null>(null);
+  const bgLibraryUploadInputRef = useRef<HTMLInputElement>(null);
   const [bgPresetsOpen, setBgPresetsOpen] = useState(
     () => Boolean(badgeConfig.bgPattern) || (badgeConfig.elements.length === 0 && !badgeConfig.backgroundImage),
   );
@@ -242,6 +262,25 @@ export default function Step2Inspector({
   };
 
   useEffect(() => () => sheetDragCleanupRef.current?.(), []);
+
+  // 首次展開「內建背景圖片」才按需載入 ./images/index.json（首頁與步驟 2 初始載入零負擔）
+  useEffect(() => {
+    if (!bgImagesOpen || bgLibraryImages !== null) return;
+    let active = true;
+    setBgLibraryLoading(true);
+    setBgLibraryError(null);
+    void fetchImageLibrary(isAdminMode)
+      .then((lib) => {
+        if (!active) return;
+        setBgLibraryImages(lib.backgrounds);
+      })
+      .finally(() => {
+        if (active) setBgLibraryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [bgImagesOpen, bgLibraryImages, isAdminMode]);
 
   useEffect(() => {
     const clearAll = () => endSliderDrag();
@@ -589,6 +628,130 @@ export default function Step2Inspector({
         type: 'err',
         text: err instanceof Error ? err.message : '讀取背景圖片失敗',
       });
+    }
+  };
+
+  const handleApplyLibraryBgImage = (item: ImageLibraryItem) => {
+    lastPatternEditRef.current = null;
+    onCommitBadgeConfig((prev) => ({
+      ...prev,
+      backgroundImage: getLibraryImageUrl(item.file),
+      bgPattern: undefined,
+      backgroundMode: 'stretch',
+      bgOpacity: 100,
+      backgroundScale: 100,
+      backgroundPosition: 'left top',
+      backgroundX: 0,
+      backgroundY: 0,
+      bgOriginalWidth: item.width / SCALE,
+      bgOriginalHeight: item.height / SCALE,
+    }));
+    onSetTemplateMsg({ type: 'ok', text: `已套用背景圖片：${item.label}` });
+  };
+
+  const handleAdminUploadBgLibraryImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || bgLibraryBusy) return;
+    setBgLibraryError(null);
+    try {
+      const { dataUrl, width, height } = await readImageFile(file);
+      const { ext, base64 } = extractUploadableImage(file, dataUrl, MAX_BACKGROUND_IMAGE_BYTES);
+      const defaultName = file.name.replace(/\.[^.]+$/, '').trim() || '內建背景';
+      const label = window.prompt('請輸入這張內建背景圖片的顯示名稱：', defaultName);
+      if (label === null) return;
+      setBgLibraryBusy(true);
+      const { library } = await uploadLibraryImageToGas({
+        label: label.trim() || defaultName,
+        ext,
+        base64,
+        width,
+        height,
+        dataUrl,
+        bucket: 'backgrounds',
+      });
+      setBgLibraryImages(library.backgrounds);
+      onSetTemplateMsg({
+        type: 'ok',
+        text: `已新增內建背景圖片「${label.trim() || defaultName}」（約 1–3 分鐘對所有人生效）`,
+      });
+    } catch (err) {
+      setBgLibraryError(err instanceof Error ? err.message : '上傳內建背景圖片失敗');
+    } finally {
+      setBgLibraryBusy(false);
+    }
+  };
+
+  const handleAdminSyncBgLibrary = async () => {
+    if (bgLibraryBusy) return;
+    setBgLibraryBusy(true);
+    setBgLibraryError(null);
+    try {
+      const lib = await fetchAdminImageLibrary();
+      setBgLibraryImages(lib.backgrounds);
+    } catch (err) {
+      setBgLibraryError(err instanceof Error ? err.message : '同步內建背景圖片失敗');
+    } finally {
+      setBgLibraryBusy(false);
+    }
+  };
+
+  const handleAdminRenameBgLibraryImage = async (item: ImageLibraryItem) => {
+    if (bgLibraryBusy) return;
+    const next = window.prompt('修改內建背景圖片名稱：', item.label);
+    if (next === null) return;
+    const trimmed = next.trim();
+    if (!trimmed || trimmed === item.label) return;
+    setBgLibraryBusy(true);
+    setBgLibraryError(null);
+    try {
+      const lib = await renameLibraryImageInGas(item.id, trimmed, 'backgrounds');
+      setBgLibraryImages(lib.backgrounds);
+    } catch (err) {
+      setBgLibraryError(err instanceof Error ? err.message : '更名失敗');
+    } finally {
+      setBgLibraryBusy(false);
+    }
+  };
+
+  const handleAdminMoveBgLibraryImage = async (id: string, dir: -1 | 1) => {
+    if (bgLibraryBusy || !bgLibraryImages) return;
+    const idx = bgLibraryImages.findIndex((x) => x.id === id);
+    const nextIdx = idx + dir;
+    if (idx === -1 || nextIdx < 0 || nextIdx >= bgLibraryImages.length) return;
+    const reordered = [...bgLibraryImages];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(nextIdx, 0, moved);
+    setBgLibraryBusy(true);
+    setBgLibraryError(null);
+    try {
+      const lib = await reorderLibraryImagesInGas(
+        reordered.map((x) => x.id),
+        'backgrounds',
+      );
+      setBgLibraryImages(lib.backgrounds);
+    } catch (err) {
+      setBgLibraryError(err instanceof Error ? err.message : '調整順序失敗');
+    } finally {
+      setBgLibraryBusy(false);
+    }
+  };
+
+  const handleAdminDeleteBgLibraryImage = async (item: ImageLibraryItem) => {
+    if (bgLibraryBusy) return;
+    if (!window.confirm(`確定要刪除內建背景圖片「${item.label}」嗎？（已套用於範本的背景仍會保留引用直到更換）`)) {
+      return;
+    }
+    setBgLibraryBusy(true);
+    setBgLibraryError(null);
+    try {
+      const lib = await deleteLibraryImageInGas(item.id, 'backgrounds');
+      setBgLibraryImages(lib.backgrounds);
+    } catch (err) {
+      setBgLibraryError(err instanceof Error ? err.message : '刪除失敗');
+    } finally {
+      setBgLibraryBusy(false);
     }
   };
 
@@ -1008,14 +1171,179 @@ export default function Step2Inspector({
                 </label>
               )}
 
+              {/* 內建背景圖片（按需載入 ./images/index.json 的 backgrounds 清單） */}
+              <details
+                className="group/sec rounded-lg border border-slate-200 bg-slate-50/70"
+                open={bgImagesOpen}
+                onToggle={(e) => setBgImagesOpen(e.currentTarget.open)}
+              >
+                <summary className="px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none flex items-center justify-between list-none [&::-webkit-details-marker]:hidden">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="text-[10px] leading-none text-slate-500 transition-transform group-open/sec:rotate-90"
+                    >
+                      ▶
+                    </span>
+                    <span>內建背景圖片</span>
+                  </span>
+                </summary>
+                <div className="px-3 pb-3 pt-2 border-t border-slate-200/70 space-y-2">
+                  {isAdminMode && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={bgLibraryBusy}
+                        onClick={() => bgLibraryUploadInputRef.current?.click()}
+                        className="flex-1 py-1.5 px-2 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                      >
+                        {bgLibraryBusy ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Plus size={12} />
+                        )}
+                        <span>新增內建背景圖</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bgLibraryBusy}
+                        onClick={() => void handleAdminSyncBgLibrary()}
+                        title="從 GitHub 同步最新內建背景圖片"
+                        aria-label="同步內建背景圖片"
+                        className="p-1.5 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                      >
+                        <RefreshCw size={12} className={bgLibraryBusy ? 'animate-spin' : ''} />
+                      </button>
+                      <input
+                        ref={bgLibraryUploadInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                        className="hidden"
+                        onChange={(e) => void handleAdminUploadBgLibraryImage(e)}
+                      />
+                    </div>
+                  )}
+
+                  {bgLibraryError && (
+                    <p role="alert" className="text-[11px] text-red-600 bg-red-50 border border-red-200 rounded px-2 py-1">
+                      {bgLibraryError}
+                    </p>
+                  )}
+
+                  {bgLibraryLoading ? (
+                    <div className="flex items-center justify-center gap-1.5 py-3 text-[11px] text-slate-400">
+                      <Loader2 size={13} className="animate-spin" />
+                      <span>載入背景圖片中...</span>
+                    </div>
+                  ) : !bgLibraryImages || bgLibraryImages.length === 0 ? (
+                    <p className="text-[11px] text-slate-400 text-center py-2">
+                      {isAdminMode ? '尚無內建背景圖片，點上方按鈕即可新增（上限 2 MB）' : '尚無內建背景圖片'}
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {bgLibraryImages.map((item, idx) => {
+                        const rawUrl = getLibraryImageUrl(item.file);
+                        const active = !badgeConfig.bgPattern && badgeConfig.backgroundImage === rawUrl;
+                        return (
+                          <div key={item.id} className="flex flex-col items-center gap-1">
+                            <button
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => handleApplyLibraryBgImage(item)}
+                              title={`套用「${item.label}」`}
+                              className="group flex flex-col items-center gap-1 cursor-pointer w-full"
+                            >
+                              <span
+                                className={`relative w-full h-9 rounded-md border overflow-hidden bg-slate-200/80 block transition-colors ${
+                                  active
+                                    ? 'border-indigo-600 ring-2 ring-indigo-500/40'
+                                    : 'border-slate-200 group-hover:border-indigo-400'
+                                }`}
+                              >
+                                <img
+                                  src={resolveImageUrl(rawUrl)}
+                                  alt={item.label}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="w-full h-full object-cover"
+                                />
+                              </span>
+                              <span
+                                className={`text-[10px] leading-tight truncate w-full text-center ${
+                                  active ? 'text-indigo-700 font-semibold' : 'text-slate-600'
+                                }`}
+                              >
+                                {item.label}
+                              </span>
+                            </button>
+                            {isAdminMode && (
+                              <div className="flex items-center justify-center gap-0.5 bg-amber-50 border border-amber-200 rounded px-0.5 py-0.5 w-full">
+                                <button
+                                  type="button"
+                                  disabled={bgLibraryBusy}
+                                  onClick={() => void handleAdminRenameBgLibraryImage(item)}
+                                  title={`改名「${item.label}」`}
+                                  aria-label={`改名背景圖片「${item.label}」`}
+                                  className="p-0.5 text-amber-800 hover:bg-amber-200/70 rounded disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                >
+                                  <Pencil size={10} />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={bgLibraryBusy || idx === 0}
+                                  onClick={() => void handleAdminMoveBgLibraryImage(item.id, -1)}
+                                  title="往前移動"
+                                  aria-label={`前移背景圖片「${item.label}」`}
+                                  className="p-0.5 text-amber-800 hover:bg-amber-200/70 rounded disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                >
+                                  <ChevronLeft size={10} />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={bgLibraryBusy || idx === bgLibraryImages.length - 1}
+                                  onClick={() => void handleAdminMoveBgLibraryImage(item.id, 1)}
+                                  title="往後移動"
+                                  aria-label={`後移背景圖片「${item.label}」`}
+                                  className="p-0.5 text-amber-800 hover:bg-amber-200/70 rounded disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                >
+                                  <ChevronRight size={10} />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={bgLibraryBusy}
+                                  onClick={() => void handleAdminDeleteBgLibraryImage(item)}
+                                  title={`刪除「${item.label}」`}
+                                  aria-label={`刪除背景圖片「${item.label}」`}
+                                  className="p-0.5 text-red-600 hover:bg-red-100 rounded disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                >
+                                  <Trash2 size={10} />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </details>
+
               {/* 內建背景樣式 */}
               <details
-                className="rounded-lg border border-slate-200 bg-slate-50/70"
+                className="group/sec rounded-lg border border-slate-200 bg-slate-50/70"
                 open={bgPresetsOpen}
                 onToggle={(e) => setBgPresetsOpen(e.currentTarget.open)}
               >
-                <summary className="px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
-                  內建背景樣式
+                <summary className="px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none flex items-center justify-between list-none [&::-webkit-details-marker]:hidden">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="text-[10px] leading-none text-slate-500 transition-transform group-open/sec:rotate-90"
+                    >
+                      ▶
+                    </span>
+                    <span>內建背景樣式</span>
+                  </span>
                 </summary>
                 <div className="px-3 pb-3 pt-2 border-t border-slate-200/70">
                   <div className="grid grid-cols-3 gap-1.5">
@@ -1056,14 +1384,22 @@ export default function Step2Inspector({
                 </div>
               </details>
 
-              {/* 獨立形狀裝飾庫（依精確尺寸分類，可多選切換） */}
+              {/* 內建形狀裝飾（依精確尺寸分類，可多選切換） */}
               <details
-                className="rounded-lg border border-slate-200 bg-slate-50/70"
+                className="group/sec rounded-lg border border-slate-200 bg-slate-50/70"
                 open={shapeDecosOpen}
                 onToggle={(e) => setShapeDecosOpen(e.currentTarget.open)}
               >
-                <summary className="px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none flex items-center justify-between">
-                  <span>形狀裝飾庫（{currentSizeKey}）</span>
+                <summary className="px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none flex items-center justify-between list-none [&::-webkit-details-marker]:hidden">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="text-[10px] leading-none text-slate-500 transition-transform group-open/sec:rotate-90"
+                    >
+                      ▶
+                    </span>
+                    <span>內建形狀裝飾（{currentSizeKey}）</span>
+                  </span>
                   {activeDecoIds.size > 0 && (
                     <span className="text-[10px] font-medium text-indigo-600 tabular-nums">
                       已選 {activeDecoIds.size}

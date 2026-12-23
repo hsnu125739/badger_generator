@@ -154,4 +154,5 @@ export interface ImageLibraryItem {
 export interface ImageLibraryData {
   version: 1;
   images: ImageLibraryItem[];
+  backgrounds: ImageLibraryItem[];
 }

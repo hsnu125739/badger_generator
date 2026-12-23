@@ -1410,7 +1410,7 @@ describe('目錄增量 Patch 化簡與合併（規則 1）', () => {
 });
 
 describe('常用圖片庫解析與預覽路徑', () => {
-  it('parseImageLibraryJson 過濾非法檔名（防路徑穿越）與重複 ID', () => {
+  it('parseImageLibraryJson 過濾非法檔名（防路徑穿越）與重複 ID，並相容舊格式缺省 backgrounds', () => {
     const parsed = parseImageLibraryJson({
       version: 1,
       images: [
@@ -1419,10 +1419,22 @@ describe('常用圖片庫解析與預覽路徑', () => {
         { id: 'img-bad', label: '路徑穿越', file: '../secret.png', width: 50, height: 50 },
         { id: 'img-bad2', label: '非法副檔名', file: 'evil.html', width: 50, height: 50 },
       ],
+      backgrounds: [
+        { id: 'bg-1', label: '水彩底紋', file: 'bg-1.webp', width: 1080, height: 648 },
+        { id: 'bg-1', label: '重複背景', file: 'bg-dup.webp', width: 1080, height: 648 },
+        { id: 'bg-bad', label: '非法路徑', file: '../bg.png', width: 1080, height: 648 },
+      ],
     });
     assert.equal(parsed.images.length, 1);
     assert.equal(parsed.images[0].file, 'img-1.png');
     assert.equal(getLibraryImageUrl(parsed.images[0].file), './images/img-1.png');
+    assert.equal(parsed.backgrounds.length, 1);
+    assert.equal(parsed.backgrounds[0].file, 'bg-1.webp');
+    assert.equal(getLibraryImageUrl(parsed.backgrounds[0].file), './images/bg-1.webp');
+
+    // 舊格式未含 backgrounds 時預設為空陣列
+    const legacy = parseImageLibraryJson({ version: 1, images: [] });
+    assert.deepEqual(legacy.backgrounds, []);
   });
 
   it('registerRecentImagePreview 讓剛上傳的 ./images/... 立即可解析為 Data URL', () => {

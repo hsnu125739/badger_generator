@@ -388,12 +388,16 @@ function fetchRemoteCatalogMeta(apiUrl, headers, needContent) {
 }
 
 function parseImageLibraryServer(text) {
-  if (!text) return { version: 1, images: [] };
+  if (!text) return { version: 1, images: [], backgrounds: [] };
   var parsed = safeParseJson(text);
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.images)) {
     return null;
   }
-  return { version: 1, images: parsed.images };
+  return {
+    version: 1,
+    images: parsed.images,
+    backgrounds: Array.isArray(parsed.backgrounds) ? parsed.backgrounds : [],
+  };
 }
 
 function putJsonFile(filePath, headers, obj, sha, message) {
@@ -417,6 +421,11 @@ function putJsonFile(filePath, headers, obj, sha, message) {
 
 function handleImageLibraryPost(parsed, token) {
   var mode = parsed.mode;
+  var bucket = parsed.bucket === 'backgrounds' ? 'backgrounds' : 'images';
+  var isBg = bucket === 'backgrounds';
+  var maxBytes = isBg ? MAX_PAYLOAD_BYTES : MAX_IMAGE_BYTES;
+  var maxLabel = isBg ? '2MB' : '1MB';
+  var kindLabel = isBg ? '內建背景圖片' : '常用圖片';
   var cleanBase64 = null;
   var normExt = null;
 
@@ -444,11 +453,13 @@ function handleImageLibraryPost(parsed, token) {
     if (!decodedBytes || decodedBytes.length === 0) {
       return jsonResponse({ ok: false, error: '圖片內容為空' });
     }
-    if (decodedBytes.length > MAX_IMAGE_BYTES) {
+    if (decodedBytes.length > maxBytes) {
       return jsonResponse({
         ok: false,
         error:
-          '圖片超過 1MB 大小上限（約 ' +
+          '圖片超過 ' +
+          maxLabel +
+          ' 大小上限（約 ' +
           (decodedBytes.length / (1024 * 1024)).toFixed(2) +
           ' MB）',
       });
@@ -482,7 +493,7 @@ function handleImageLibraryPost(parsed, token) {
 
     if (mode === 'image-upload') {
       var rawId = String(Utilities.getUuid()).replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 12);
-      var id = 'img-' + rawId;
+      var id = (isBg ? 'bg-' : 'img-') + rawId;
       var file = id + '.' + normExt;
       if (!SAFE_IMAGE_FILE_RE.test(file)) {
         return jsonResponse({ ok: false, error: '產生的圖片檔名無效' });
@@ -493,7 +504,7 @@ function handleImageLibraryPost(parsed, token) {
         contentType: 'application/json',
         headers: headers,
         payload: JSON.stringify({
-          message: '新增常用圖片 ' + file,
+          message: '新增' + kindLabel + ' ' + file,
           branch: GITHUB_BRANCH,
           content: cleanBase64,
         }),
@@ -523,15 +534,17 @@ function handleImageLibraryPost(parsed, token) {
       for (var attempt = 0; attempt < 2; attempt++) {
         var idxMeta = fetchRemoteFileMeta(IMAGE_INDEX_PATH, headers, true);
         if (!idxMeta.ok) return jsonResponse({ ok: false, error: idxMeta.error });
-        var lib = idxMeta.sha ? parseImageLibraryServer(idxMeta.text) : { version: 1, images: [] };
+        var lib = idxMeta.sha
+          ? parseImageLibraryServer(idxMeta.text)
+          : { version: 1, images: [], backgrounds: [] };
         if (!lib) return jsonResponse({ ok: false, error: '線上圖片庫索引結構異常' });
-        lib.images.push(newItem);
+        lib[bucket].push(newItem);
         var putIdx = putJsonFile(
           IMAGE_INDEX_PATH,
           headers,
           lib,
           idxMeta.sha,
-          '更新常用圖片庫索引（新增 ' + newItem.label + '）',
+          '更新圖片庫索引（新增' + kindLabel + ' ' + newItem.label + '）',
         );
         if (putIdx.code === 409 && attempt === 0) continue;
         if (putIdx.code !== 200 && putIdx.code !== 201) {
@@ -553,28 +566,31 @@ function handleImageLibraryPost(parsed, token) {
       for (var rAttempt = 0; rAttempt < 2; rAttempt++) {
         var curMeta = fetchRemoteFileMeta(IMAGE_INDEX_PATH, headers, true);
         if (!curMeta.ok) return jsonResponse({ ok: false, error: curMeta.error });
-        var curLib = curMeta.sha ? parseImageLibraryServer(curMeta.text) : { version: 1, images: [] };
+        var curLib = curMeta.sha
+          ? parseImageLibraryServer(curMeta.text)
+          : { version: 1, images: [], backgrounds: [] };
         if (!curLib) return jsonResponse({ ok: false, error: '線上圖片庫索引結構異常' });
 
+        var list = curLib[bucket];
         var removedFile = null;
-        var commitMsg = '更新常用圖片庫索引';
+        var commitMsg = '更新圖片庫索引';
 
         if (mode === 'image-rename') {
           var targetId = parsed.id.trim();
           var found = false;
-          for (var i = 0; i < curLib.images.length; i++) {
-            if (curLib.images[i] && curLib.images[i].id === targetId) {
-              curLib.images[i].label = parsed.label.trim();
+          for (var i = 0; i < list.length; i++) {
+            if (list[i] && list[i].id === targetId) {
+              list[i].label = parsed.label.trim();
               found = true;
               break;
             }
           }
           if (!found) return jsonResponse({ ok: false, error: '找不到指定的圖片項目' });
-          commitMsg = '更名常用圖片為 ' + parsed.label.trim();
+          commitMsg = '更名' + kindLabel + '為 ' + parsed.label.trim();
         } else if (mode === 'image-reorder') {
           var byId = {};
-          for (var b = 0; b < curLib.images.length; b++) {
-            byId[curLib.images[b].id] = curLib.images[b];
+          for (var b = 0; b < list.length; b++) {
+            byId[list[b].id] = list[b];
           }
           var ordered = [];
           var seen = {};
@@ -585,26 +601,26 @@ function handleImageLibraryPost(parsed, token) {
               seen[oid] = true;
             }
           }
-          for (var k = 0; k < curLib.images.length; k++) {
-            if (!seen[curLib.images[k].id]) ordered.push(curLib.images[k]);
+          for (var k = 0; k < list.length; k++) {
+            if (!seen[list[k].id]) ordered.push(list[k]);
           }
-          curLib.images = ordered;
-          commitMsg = '調整常用圖片庫順序';
+          curLib[bucket] = ordered;
+          commitMsg = '調整' + kindLabel + '順序';
         } else if (mode === 'image-delete') {
           var delId = parsed.id.trim();
           var remaining = [];
-          for (var d = 0; d < curLib.images.length; d++) {
-            if (curLib.images[d] && curLib.images[d].id === delId) {
-              removedFile = curLib.images[d].file;
+          for (var d = 0; d < list.length; d++) {
+            if (list[d] && list[d].id === delId) {
+              removedFile = list[d].file;
             } else {
-              remaining.push(curLib.images[d]);
+              remaining.push(list[d]);
             }
           }
           if (!removedFile) {
             return jsonResponse({ ok: true, library: curLib });
           }
-          curLib.images = remaining;
-          commitMsg = '刪除常用圖片 ' + removedFile;
+          curLib[bucket] = remaining;
+          commitMsg = '刪除' + kindLabel + ' ' + removedFile;
         }
 
         var writeRes = putJsonFile(IMAGE_INDEX_PATH, headers, curLib, curMeta.sha, commitMsg);
@@ -630,7 +646,7 @@ function handleImageLibraryPost(parsed, token) {
               contentType: 'application/json',
               headers: headers,
               payload: JSON.stringify({
-                message: '移除已刪除的常用圖片檔 ' + removedFile,
+                message: '移除已刪除的' + kindLabel + '檔 ' + removedFile,
                 branch: GITHUB_BRANCH,
                 sha: fileMeta.sha,
               }),
@@ -667,7 +683,11 @@ function doGet(e) {
         return jsonResponse({ ok: false, error: imgMeta.error });
       }
       if (imgMeta.sha === null) {
-        return jsonResponse({ ok: true, sha: null, library: { version: 1, images: [] } });
+        return jsonResponse({
+          ok: true,
+          sha: null,
+          library: { version: 1, images: [], backgrounds: [] },
+        });
       }
       var parsedLib = parseImageLibraryServer(imgMeta.text);
       if (!parsedLib) {
