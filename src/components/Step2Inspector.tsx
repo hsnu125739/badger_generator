@@ -40,6 +40,7 @@ import type {
   BadgeElement,
   BgPatternConfig,
   CatalogShapeDeco,
+  ImageAdjust,
   ImageLibraryItem,
   PrintConfig,
   ShapeDecoId,
@@ -51,6 +52,7 @@ import BadgeSurface from './BadgeSurface.tsx';
 import NumberInput from './NumberInput.tsx';
 import ColorPicker from './ColorPicker.tsx';
 import BgPatternControls from './BgPatternControls.tsx';
+import ImageAdjustControls from './ImageAdjustControls.tsx';
 import {
   BADGE_PRESETS,
   INITIAL_BADGE_CONFIG,
@@ -75,18 +77,10 @@ import {
   instantiateShapeDeco,
   isDecoMatchingSize,
 } from '../utils/catalog.ts';
-import {
-  MAX_BACKGROUND_IMAGE_BYTES,
-  deleteLibraryImageInGas,
-  extractUploadableImage,
-  fetchAdminImageLibrary,
-  fetchImageLibrary,
-  getLibraryImageUrl,
-  renameLibraryImageInGas,
-  reorderLibraryImagesInGas,
-  resolveImageUrl,
-  uploadLibraryImageToGas,
-} from '../utils/imageLibrary.ts';
+import { getLibraryImageUrl, resolveImageUrl } from '../utils/imageLibrary.ts';
+import { normalizeImageAdjust, useFilteredImageUrl } from '../utils/imageFilter.ts';
+import { useImageLibraryBucket } from '../hooks/useImageLibraryBucket.ts';
+import { useCoalescedCommit } from '../hooks/useCoalescedCommit.ts';
 
 function ShapeDecoThumb({ deco }: { deco: CatalogShapeDeco }) {
   const thumbConfig: BadgeConfig = {
@@ -225,18 +219,11 @@ export default function Step2Inspector({
   onAddCustomFont,
   onStepChange,
 }: Props) {
-  const lastPatternEditRef = useRef<{ key: string; at: number } | null>(null);
-  const activeSliderDragRef = useRef<{ key: string; pushed: boolean } | null>(null);
-  const pendingOwnSnapshotsRef = useRef<Set<BadgeConfig>>(new Set());
   const panelRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const sheetDragCleanupRef = useRef<(() => void) | null>(null);
   const [mobileHeight, setMobileHeight] = useState<number | null>(null);
   const [bgImagesOpen, setBgImagesOpen] = useState(false);
-  const [bgLibraryImages, setBgLibraryImages] = useState<ImageLibraryItem[] | null>(null);
-  const [bgLibraryLoading, setBgLibraryLoading] = useState(false);
-  const [bgLibraryBusy, setBgLibraryBusy] = useState(false);
-  const [bgLibraryError, setBgLibraryError] = useState<string | null>(null);
   const bgLibraryUploadInputRef = useRef<HTMLInputElement>(null);
   const [bgPresetsOpen, setBgPresetsOpen] = useState(
     () => Boolean(badgeConfig.bgPattern) || (badgeConfig.elements.length === 0 && !badgeConfig.backgroundImage),
@@ -250,18 +237,13 @@ export default function Step2Inspector({
   const badgePxWidth = badgeConfig.width * SCALE;
   const badgePxHeight = badgeConfig.height * SCALE;
 
-  const startSliderDrag = (key: string) => {
-    activeSliderDragRef.current = { key, pushed: false };
-  };
-
-  const endSliderDrag = (key?: string) => {
-    if (!key || activeSliderDragRef.current?.key === key) {
-      activeSliderDragRef.current = null;
-    }
-    if (!key || lastPatternEditRef.current?.key === key) {
-      lastPatternEditRef.current = null;
-    }
-  };
+  const {
+    startScrub: startSliderDrag,
+    endScrub: endSliderDrag,
+    isScrubbing,
+    clearCoalesce,
+    commitCoalesced,
+  } = useCoalescedCommit(badgeConfig, onCommitBadgeConfig);
 
   useEffect(() => () => sheetDragCleanupRef.current?.(), []);
 
@@ -269,23 +251,27 @@ export default function Step2Inspector({
     !badgeConfig.bgPattern && Boolean(badgeConfig.backgroundImage?.startsWith('./images/bg-'));
 
   // 首次展開「內建背景圖片」（或畫布已套用內建背景圖需解析名稱）才按需載入 ./images/index.json
-  useEffect(() => {
-    if ((!bgImagesOpen && !needsBgLibraryLookup) || bgLibraryImages !== null) return;
-    let active = true;
-    setBgLibraryLoading(true);
-    setBgLibraryError(null);
-    void fetchImageLibrary(isAdminMode)
-      .then((lib) => {
-        if (!active) return;
-        setBgLibraryImages(lib.backgrounds);
-      })
-      .finally(() => {
-        if (active) setBgLibraryLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [bgImagesOpen, needsBgLibraryLookup, bgLibraryImages, isAdminMode]);
+  const {
+    items: bgLibraryImages,
+    loading: bgLibraryLoading,
+    busy: bgLibraryBusy,
+    error: bgLibraryError,
+    uploadFromEvent: handleAdminUploadBgLibraryImage,
+    sync: handleAdminSyncBgLibrary,
+    rename: handleAdminRenameBgLibraryImage,
+    move: handleAdminMoveBgLibraryImage,
+    remove: handleAdminDeleteBgLibraryImage,
+  } = useImageLibraryBucket({
+    bucket: 'backgrounds',
+    enabled: bgImagesOpen || needsBgLibraryLookup,
+    isAdminMode,
+    readImage: readImageFile,
+    onUploadSuccess: (label) =>
+      onSetTemplateMsg({
+        type: 'ok',
+        text: `已新增內建背景圖片「${label}」（約 1–3 分鐘對所有人生效）`,
+      }),
+  });
 
   const activeBgImageLabel = useMemo(() => {
     if (!badgeConfig.backgroundImage || badgeConfig.bgPattern) return '';
@@ -295,17 +281,10 @@ export default function Step2Inspector({
     return matched?.label || badgeConfig.bgImageName || '自訂圖片';
   }, [badgeConfig.backgroundImage, badgeConfig.bgPattern, badgeConfig.bgImageName, bgLibraryImages]);
 
-  useEffect(() => {
-    const clearAll = () => endSliderDrag();
-    window.addEventListener('pointerup', clearAll);
-    window.addEventListener('pointercancel', clearAll);
-    window.addEventListener('blur', clearAll);
-    return () => {
-      window.removeEventListener('pointerup', clearAll);
-      window.removeEventListener('pointercancel', clearAll);
-      window.removeEventListener('blur', clearAll);
-    };
-  }, []);
+  const previewBgUrl = useFilteredImageUrl(
+    badgeConfig.backgroundImage ?? undefined,
+    badgeConfig.bgPattern ? undefined : badgeConfig.bgImageAdjust,
+  );
 
   // 手機旋轉或視窗縮放時重新夾限面板高度，避免橫向畫面把畫布壓扁至 0px
   useEffect(() => {
@@ -326,21 +305,6 @@ export default function Step2Inspector({
       window.removeEventListener('orientationchange', clampMobileHeight);
     };
   }, []);
-
-  // 若期間發生任何外部操作（含 Undo/Redo 回到舊快照），重置拖曳與復原合併狀態
-  useEffect(() => {
-    const pending = pendingOwnSnapshotsRef.current;
-    if (pending.has(badgeConfig)) {
-      for (const snap of pending) {
-        pending.delete(snap);
-        if (snap === badgeConfig) break;
-      }
-      return;
-    }
-    pending.clear();
-    activeSliderDragRef.current = null;
-    lastPatternEditRef.current = null;
-  }, [badgeConfig]);
 
   const bgThumbs = useMemo(
     () =>
@@ -414,7 +378,7 @@ export default function Step2Inspector({
   );
 
   const commitBadgeSize = (width: number, height: number) => {
-    lastPatternEditRef.current = null;
+    clearCoalesce();
     onCommitBadgeConfig((prev) => {
       if (Math.abs(prev.width - width) < 0.05 && Math.abs(prev.height - height) < 0.05) {
         return prev;
@@ -440,7 +404,7 @@ export default function Step2Inspector({
   };
 
   const handleApplyTexturePreset = (preset: BgTexturePreset) => {
-    lastPatternEditRef.current = null;
+    clearCoalesce();
     const pattern = createDefaultBgPattern(preset.id, DEFAULT_THEME_COLOR);
     const dataUrl = buildBackgroundSvg(pattern, badgeConfig.width, badgeConfig.height);
     onCommitBadgeConfig((prev) => ({
@@ -450,6 +414,7 @@ export default function Step2Inspector({
       bgImageName: undefined,
       bgFlipX: undefined,
       bgFlipY: undefined,
+      bgImageAdjust: undefined,
       backgroundMode: 'stretch',
       backgroundScale: 100,
       backgroundPosition: 'left top',
@@ -463,20 +428,7 @@ export default function Step2Inspector({
   };
 
   const updateBgPattern = (patch: Partial<BgPatternConfig>, coalesceKey?: string) => {
-    const now = Date.now();
-    const drag = activeSliderDragRef.current;
-    const inActiveDrag = coalesceKey !== undefined && drag !== null && drag.key === coalesceKey;
-    const last = lastPatternEditRef.current;
-    const isColorKey = coalesceKey === 'color1' || coalesceKey === 'color2';
-    const canCoalesce = inActiveDrag
-      ? drag.pushed
-      : coalesceKey !== undefined &&
-        !isColorKey &&
-        last !== null &&
-        last.key === coalesceKey &&
-        now - last.at < 500;
-    let nextSnapshot: BadgeConfig | null = null;
-    onCommitBadgeConfig(
+    commitCoalesced(
       (prev) => {
         if (!prev.bgPattern) return prev;
         const currentPattern = prev.bgPattern;
@@ -485,50 +437,51 @@ export default function Step2Inspector({
         );
         if (!changed) return prev;
         const nextPattern: BgPatternConfig = { ...currentPattern, ...patch };
-        nextSnapshot = {
+        return {
           ...prev,
           bgPattern: nextPattern,
           backgroundImage: buildBackgroundSvg(nextPattern, prev.width, prev.height),
         };
-        pendingOwnSnapshotsRef.current.add(nextSnapshot);
-        return nextSnapshot;
       },
-      undefined,
-      canCoalesce,
+      coalesceKey,
+      { dragOnly: coalesceKey === 'color1' || coalesceKey === 'color2' },
     );
-    if (nextSnapshot) {
-      if (inActiveDrag) drag.pushed = true;
-      lastPatternEditRef.current =
-        coalesceKey && (inActiveDrag || !isColorKey) ? { key: coalesceKey, at: now } : null;
-    } else if (!inActiveDrag) {
-      lastPatternEditRef.current = null;
-    }
   };
 
   const updateBgOpacity = (nextVal: number) => {
-    const key = 'bgOpacity';
-    const now = Date.now();
-    const drag = activeSliderDragRef.current;
-    const inActiveDrag = drag !== null && drag.key === key;
-    const last = lastPatternEditRef.current;
-    const canCoalesce = inActiveDrag
-      ? drag.pushed
-      : last !== null && last.key === key && now - last.at < 500;
-    let nextSnapshot: BadgeConfig | null = null;
-    onCommitBadgeConfig(
-      (prev) => {
-        if ((prev.bgOpacity ?? 100) === nextVal) return prev;
-        nextSnapshot = { ...prev, bgOpacity: nextVal };
-        pendingOwnSnapshotsRef.current.add(nextSnapshot);
-        return nextSnapshot;
-      },
-      undefined,
-      canCoalesce,
+    commitCoalesced(
+      (prev) => ((prev.bgOpacity ?? 100) === nextVal ? prev : { ...prev, bgOpacity: nextVal }),
+      'bgOpacity',
     );
-    if (nextSnapshot) {
-      if (inActiveDrag) drag.pushed = true;
-      lastPatternEditRef.current = { key, at: now };
-    }
+  };
+
+  const updateBgImageAdjust = (patch: Partial<ImageAdjust> | null, coalesceKey?: string) => {
+    commitCoalesced((prev) => {
+      const nextAdjust =
+        patch === null ? undefined : normalizeImageAdjust({ ...prev.bgImageAdjust, ...patch });
+      if (JSON.stringify(prev.bgImageAdjust) === JSON.stringify(nextAdjust)) return prev;
+      return { ...prev, bgImageAdjust: nextAdjust };
+    }, coalesceKey);
+  };
+
+  const updateElementImageAdjust = (
+    id: string,
+    patch: Partial<ImageAdjust> | null,
+    coalesceKey?: string,
+  ) => {
+    commitCoalesced((prev) => {
+      const target = prev.elements.find((el) => el.id === id);
+      if (!target) return prev;
+      const nextAdjust =
+        patch === null ? undefined : normalizeImageAdjust({ ...target.imageAdjust, ...patch });
+      if (JSON.stringify(target.imageAdjust) === JSON.stringify(nextAdjust)) return prev;
+      return {
+        ...prev,
+        elements: prev.elements.map((el) =>
+          el.id === id ? { ...el, imageAdjust: nextAdjust } : el,
+        ),
+      };
+    }, coalesceKey);
   };
 
   const updateElementCoalesced = (
@@ -536,15 +489,7 @@ export default function Step2Inspector({
     updates: Partial<BadgeElement>,
     coalesceKey: string,
   ) => {
-    const now = Date.now();
-    const drag = activeSliderDragRef.current;
-    const inActiveDrag = drag !== null && drag.key === coalesceKey;
-    const last = lastPatternEditRef.current;
-    const canCoalesce = inActiveDrag
-      ? drag.pushed
-      : last !== null && last.key === coalesceKey && now - last.at < 600;
-    let nextSnapshot: BadgeConfig | null = null;
-    onCommitBadgeConfig(
+    commitCoalesced(
       (prev) => {
         const target = prev.elements.find((el) => el.id === id);
         if (!target) return prev;
@@ -552,24 +497,18 @@ export default function Step2Inspector({
           (key) => target[key] !== updates[key],
         );
         if (!changed) return prev;
-        nextSnapshot = {
+        return {
           ...prev,
           elements: prev.elements.map((el) => (el.id === id ? { ...el, ...updates } : el)),
         };
-        pendingOwnSnapshotsRef.current.add(nextSnapshot);
-        return nextSnapshot;
       },
-      undefined,
-      canCoalesce,
+      coalesceKey,
+      { windowMs: 600 },
     );
-    if (nextSnapshot) {
-      if (inActiveDrag) drag.pushed = true;
-      lastPatternEditRef.current = { key: coalesceKey, at: now };
-    }
   };
 
   const updateElementColor = (id: string, updates: Partial<BadgeElement>, key: string) => {
-    if (activeSliderDragRef.current?.key === key) {
+    if (isScrubbing(key)) {
       updateElementCoalesced(id, updates, key);
       return;
     }
@@ -579,7 +518,7 @@ export default function Step2Inspector({
 
   const handleToggleShapeDeco = (deco: CatalogShapeDeco) => {
     if (!isDecoMatchingSize(deco, badgeConfig.width, badgeConfig.height)) return;
-    lastPatternEditRef.current = null;
+    clearCoalesce();
     const isActive = activeDecoIds.has(deco.id);
     if (isActive) {
       onCommitBadgeConfig((prev) => ({
@@ -635,6 +574,7 @@ export default function Step2Inspector({
         bgPattern: undefined,
         bgFlipX: undefined,
         bgFlipY: undefined,
+        bgImageAdjust: undefined,
         backgroundMode: 'stretch',
         bgOpacity: 100,
         backgroundScale: 100,
@@ -652,7 +592,7 @@ export default function Step2Inspector({
   };
 
   const handleApplyLibraryBgImage = (item: ImageLibraryItem) => {
-    lastPatternEditRef.current = null;
+    clearCoalesce();
     onCommitBadgeConfig((prev) => ({
       ...prev,
       backgroundImage: getLibraryImageUrl(item.file),
@@ -660,6 +600,7 @@ export default function Step2Inspector({
       bgPattern: undefined,
       bgFlipX: undefined,
       bgFlipY: undefined,
+      bgImageAdjust: undefined,
       backgroundMode: 'stretch',
       bgOpacity: 100,
       backgroundScale: 100,
@@ -670,112 +611,6 @@ export default function Step2Inspector({
       bgOriginalHeight: item.height / SCALE,
     }));
     onSetTemplateMsg({ type: 'ok', text: `已套用背景圖片：${item.label}` });
-  };
-
-  const handleAdminUploadBgLibraryImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const input = e.target;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file || bgLibraryBusy) return;
-    setBgLibraryError(null);
-    try {
-      const { dataUrl, width, height } = await readImageFile(file);
-      const { ext, base64 } = extractUploadableImage(file, dataUrl, MAX_BACKGROUND_IMAGE_BYTES);
-      const defaultName = file.name.replace(/\.[^.]+$/, '').trim() || '內建背景';
-      const label = window.prompt('請輸入這張內建背景圖片的顯示名稱：', defaultName);
-      if (label === null) return;
-      setBgLibraryBusy(true);
-      const { library } = await uploadLibraryImageToGas({
-        label: label.trim() || defaultName,
-        ext,
-        base64,
-        width,
-        height,
-        dataUrl,
-        bucket: 'backgrounds',
-      });
-      setBgLibraryImages(library.backgrounds);
-      onSetTemplateMsg({
-        type: 'ok',
-        text: `已新增內建背景圖片「${label.trim() || defaultName}」（約 1–3 分鐘對所有人生效）`,
-      });
-    } catch (err) {
-      setBgLibraryError(err instanceof Error ? err.message : '上傳內建背景圖片失敗');
-    } finally {
-      setBgLibraryBusy(false);
-    }
-  };
-
-  const handleAdminSyncBgLibrary = async () => {
-    if (bgLibraryBusy) return;
-    setBgLibraryBusy(true);
-    setBgLibraryError(null);
-    try {
-      const lib = await fetchAdminImageLibrary();
-      setBgLibraryImages(lib.backgrounds);
-    } catch (err) {
-      setBgLibraryError(err instanceof Error ? err.message : '同步內建背景圖片失敗');
-    } finally {
-      setBgLibraryBusy(false);
-    }
-  };
-
-  const handleAdminRenameBgLibraryImage = async (item: ImageLibraryItem) => {
-    if (bgLibraryBusy) return;
-    const next = window.prompt('修改內建背景圖片名稱：', item.label);
-    if (next === null) return;
-    const trimmed = next.trim();
-    if (!trimmed || trimmed === item.label) return;
-    setBgLibraryBusy(true);
-    setBgLibraryError(null);
-    try {
-      const lib = await renameLibraryImageInGas(item.id, trimmed, 'backgrounds');
-      setBgLibraryImages(lib.backgrounds);
-    } catch (err) {
-      setBgLibraryError(err instanceof Error ? err.message : '更名失敗');
-    } finally {
-      setBgLibraryBusy(false);
-    }
-  };
-
-  const handleAdminMoveBgLibraryImage = async (id: string, dir: -1 | 1) => {
-    if (bgLibraryBusy || !bgLibraryImages) return;
-    const idx = bgLibraryImages.findIndex((x) => x.id === id);
-    const nextIdx = idx + dir;
-    if (idx === -1 || nextIdx < 0 || nextIdx >= bgLibraryImages.length) return;
-    const reordered = [...bgLibraryImages];
-    const [moved] = reordered.splice(idx, 1);
-    reordered.splice(nextIdx, 0, moved);
-    setBgLibraryBusy(true);
-    setBgLibraryError(null);
-    try {
-      const lib = await reorderLibraryImagesInGas(
-        reordered.map((x) => x.id),
-        'backgrounds',
-      );
-      setBgLibraryImages(lib.backgrounds);
-    } catch (err) {
-      setBgLibraryError(err instanceof Error ? err.message : '調整順序失敗');
-    } finally {
-      setBgLibraryBusy(false);
-    }
-  };
-
-  const handleAdminDeleteBgLibraryImage = async (item: ImageLibraryItem) => {
-    if (bgLibraryBusy) return;
-    if (!window.confirm(`確定要刪除內建背景圖片「${item.label}」嗎？（已套用於範本的背景仍會保留引用直到更換）`)) {
-      return;
-    }
-    setBgLibraryBusy(true);
-    setBgLibraryError(null);
-    try {
-      const lib = await deleteLibraryImageInGas(item.id, 'backgrounds');
-      setBgLibraryImages(lib.backgrounds);
-    } catch (err) {
-      setBgLibraryError(err instanceof Error ? err.message : '刪除失敗');
-    } finally {
-      setBgLibraryBusy(false);
-    }
   };
 
   const handleExportTemplate = () => {
@@ -1052,7 +887,7 @@ export default function Step2Inspector({
                       <div
                         className="w-full h-full"
                         style={{
-                          backgroundImage: `url("${resolveImageUrl(badgeConfig.backgroundImage)}")`,
+                          backgroundImage: `url("${previewBgUrl ?? resolveImageUrl(badgeConfig.backgroundImage)}")`,
                           backgroundSize: badgeConfig.bgPattern
                             ? '100% 100%'
                             : badgeConfig.backgroundMode === 'repeat'
@@ -1075,7 +910,7 @@ export default function Step2Inspector({
                       <button
                         type="button"
                         onClick={() => {
-                          lastPatternEditRef.current = null;
+                          clearCoalesce();
                           onCommitBadgeConfig((prev) => ({
                             ...prev,
                             backgroundImage: null,
@@ -1083,6 +918,7 @@ export default function Step2Inspector({
                             bgPattern: undefined,
                             bgFlipX: undefined,
                             bgFlipY: undefined,
+                            bgImageAdjust: undefined,
                           }));
                         }}
                         className="text-xs text-red-600 hover:text-red-800 cursor-pointer shrink-0"
@@ -1248,6 +1084,17 @@ export default function Step2Inspector({
                         </div>
                       );
                     })()}
+
+                    {!badgeConfig.bgPattern && (
+                      <ImageAdjustControls
+                        idPrefix="bg-img-adj"
+                        adjust={badgeConfig.bgImageAdjust}
+                        onChange={(patch, key) => updateBgImageAdjust(patch, key)}
+                        onReset={() => updateBgImageAdjust(null)}
+                        onScrubStart={startSliderDrag}
+                        onScrubEnd={endSliderDrag}
+                      />
+                    )}
                   </div>
                 </div>
               ) : (
@@ -2260,6 +2107,56 @@ export default function Step2Inspector({
                       className="w-full accent-indigo-600"
                     />
                   </div>
+
+                  {/* 圖片左右／上下翻轉 */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(selectedElement.flipX)}
+                      onClick={() =>
+                        onUpdateElement(selectedElement.id, {
+                          flipX: selectedElement.flipX ? undefined : true,
+                        })
+                      }
+                      className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                        selectedElement.flipX
+                          ? 'border-indigo-400 bg-indigo-50 text-indigo-700'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:border-slate-300'
+                      }`}
+                    >
+                      <FlipHorizontal2 size={12} />
+                      <span>左右翻轉</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(selectedElement.flipY)}
+                      onClick={() =>
+                        onUpdateElement(selectedElement.id, {
+                          flipY: selectedElement.flipY ? undefined : true,
+                        })
+                      }
+                      className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                        selectedElement.flipY
+                          ? 'border-indigo-400 bg-indigo-50 text-indigo-700'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:border-slate-300'
+                      }`}
+                    >
+                      <FlipVertical2 size={12} />
+                      <span>上下翻轉</span>
+                    </button>
+                  </div>
+
+                  <ImageAdjustControls
+                    key={selectedElement.id}
+                    idPrefix={`el-img-adj-${selectedElement.id}`}
+                    adjust={selectedElement.imageAdjust}
+                    onChange={(patch, key) =>
+                      updateElementImageAdjust(selectedElement.id, patch, key)
+                    }
+                    onReset={() => updateElementImageAdjust(selectedElement.id, null)}
+                    onScrubStart={startSliderDrag}
+                    onScrubEnd={endSliderDrag}
+                  />
                 </div>
               );
             })()}
@@ -2668,7 +2565,7 @@ export default function Step2Inspector({
                       key={deg}
                       type="button"
                       onClick={() => {
-                        lastPatternEditRef.current = null;
+                        clearCoalesce();
                         onUpdateElement(selectedElement.id, { rotation: deg });
                       }}
                       className={`py-1 rounded-md border text-[11px] tabular-nums cursor-pointer transition-colors ${

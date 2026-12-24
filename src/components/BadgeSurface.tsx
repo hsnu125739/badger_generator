@@ -2,7 +2,7 @@ import React from 'react';
 import type { BadgeConfig, BadgeElement } from '../types.ts';
 import ElementContent from './ElementContent.tsx';
 import { SCALE, getBackgroundStyles } from '../utils/badge.ts';
-import { resolveImageUrl } from '../utils/imageLibrary.ts';
+import { useFilteredImageUrl } from '../utils/imageFilter.ts';
 
 interface Props {
   badgeConfig: BadgeConfig;
@@ -33,6 +33,10 @@ export default function BadgeSurface({
 }: Props) {
   const widthPx = `${badgeConfig.width * SCALE}px`;
   const heightPx = `${badgeConfig.height * SCALE}px`;
+  const effectiveBgUrl = useFilteredImageUrl(
+    badgeConfig.backgroundImage ?? undefined,
+    badgeConfig.bgPattern ? undefined : badgeConfig.bgImageAdjust,
+  );
 
   const surface = (
     <div
@@ -60,7 +64,7 @@ export default function BadgeSurface({
             opacity: (badgeConfig.bgOpacity ?? 100) / 100,
             ...getBackgroundStyles({
               ...badgeConfig,
-              backgroundImage: resolveImageUrl(badgeConfig.backgroundImage) ?? null,
+              backgroundImage: effectiveBgUrl ?? null,
             }),
           }}
         />

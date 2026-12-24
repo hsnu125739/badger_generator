@@ -25,6 +25,7 @@ import {
 } from '../utils/badge.ts';
 import { EXTENDED_FONT_OPTIONS, ensureFontsLoaded } from '../utils/fonts.ts';
 import { resolveImageUrl } from '../utils/imageLibrary.ts';
+import { ensureFilteredImageUrl } from '../utils/imageFilter.ts';
 
 interface Props {
   state: AppState;
@@ -185,6 +186,31 @@ function preloadBackgroundImage(
     img.onerror = finish;
     img.src = resolved;
   });
+}
+
+async function preloadAdjustedAssets(
+  badgeConfig: AppState['badgeConfig'],
+  timeoutMs = IMAGE_LOAD_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) return;
+  const tasks: Promise<unknown>[] = [];
+  if (badgeConfig.backgroundImage) {
+    tasks.push(
+      ensureFilteredImageUrl(
+        badgeConfig.backgroundImage,
+        badgeConfig.bgPattern ? undefined : badgeConfig.bgImageAdjust,
+      ).then((url) => preloadBackgroundImage(url ?? null, timeoutMs, signal)),
+    );
+  }
+  for (const el of badgeConfig.elements) {
+    if (el.type === 'image' && el.imageUrl && el.imageAdjust) {
+      tasks.push(ensureFilteredImageUrl(el.imageUrl, el.imageAdjust));
+    }
+  }
+  if (tasks.length > 0) {
+    await withTimeout(Promise.all(tasks), timeoutMs);
+  }
 }
 
 /** 依不重疊線段繪製裁切標記（支援預覽與原生列印） */
@@ -549,7 +575,7 @@ export default function Step3({ state, updateState }: Props) {
         import('html2canvas'),
       ]);
       await prepareFontsForOutput();
-      await preloadBackgroundImage(badgeConfig.backgroundImage, IMAGE_LOAD_TIMEOUT_MS, controller.signal);
+      await preloadAdjustedAssets(badgeConfig, IMAGE_LOAD_TIMEOUT_MS, controller.signal);
       if (cancelRef.current || !mountedRef.current) return;
 
       const baseSize = PAGE_SIZES[printConfig.pageSize];
@@ -642,7 +668,7 @@ export default function Step3({ state, updateState }: Props) {
       await prepareFontsForOutput();
       if (!mountedRef.current || controller.signal.aborted) return;
       await Promise.all([
-        preloadBackgroundImage(badgeConfig.backgroundImage, IMAGE_LOAD_TIMEOUT_MS, controller.signal),
+        preloadAdjustedAssets(badgeConfig, IMAGE_LOAD_TIMEOUT_MS, controller.signal),
         printOnlyRef.current
           ? waitForImages(printOnlyRef.current, IMAGE_LOAD_TIMEOUT_MS, controller.signal)
           : Promise.resolve(),

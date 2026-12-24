@@ -9,6 +9,7 @@ import type {
   StrokeStyle,
 } from '../types.ts';
 import { buildBackgroundSvg, parseBgPattern } from './bgPatterns.ts';
+import { parseImageAdjust } from './imageFilter.ts';
 
 export const SHAPE_LABELS: Record<ShapeKind, string> = {
   line: '直線',
@@ -847,6 +848,9 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
         : 0,
       imageUrl: typeof el.imageUrl === 'string' ? el.imageUrl : undefined,
       opacity: isFiniteNum(el.opacity) ? Math.max(0, Math.min(100, el.opacity)) : undefined,
+      flipX: el.flipX === true ? true : undefined,
+      flipY: el.flipY === true ? true : undefined,
+      imageAdjust: parseImageAdjust(el.imageAdjust),
       zIndex: num('zIndex', idx + 1),
       scale: isFiniteNum(el.scale) && el.scale > 0 ? el.scale : undefined,
       origWidth: isFiniteNum(el.origWidth) && el.origWidth > 0 ? el.origWidth : undefined,
@@ -886,6 +890,7 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
     !bgPattern && typeof bc.bgImageName === 'string' && bc.bgImageName.trim() !== ''
       ? bc.bgImageName.trim()
       : undefined;
+  const bgImageAdjust = !bgPattern ? parseImageAdjust(bc.bgImageAdjust) : undefined;
   const badgeConfig: BadgeConfig = {
     width: bc.width,
     height: bc.height,
@@ -895,6 +900,7 @@ export function parseTemplateJson(raw: unknown): BadgeTemplateFile {
     ...(bgPattern ? { bgPattern } : {}),
     ...(bc.bgFlipX === true ? { bgFlipX: true } : {}),
     ...(bc.bgFlipY === true ? { bgFlipY: true } : {}),
+    ...(bgImageAdjust ? { bgImageAdjust } : {}),
     bgOpacity: isFiniteNum(bc.bgOpacity) ? Math.max(0, Math.min(100, bc.bgOpacity)) : 100,
     bgOriginalWidth:
       isFiniteNum(bc.bgOriginalWidth) && bc.bgOriginalWidth > 0 ? bc.bgOriginalWidth : undefined,

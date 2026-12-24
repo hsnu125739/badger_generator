@@ -33,6 +33,11 @@ import {
   resolveImageUrl,
 } from '../src/utils/imageLibrary.ts';
 import {
+  applyImageAdjustToPixels,
+  normalizeImageAdjust,
+  parseImageAdjust,
+} from '../src/utils/imageFilter.ts';
+import {
   BG_TEXTURE_PRESETS,
   buildBackgroundSvg,
   createDefaultBgPattern,
@@ -1481,5 +1486,106 @@ describe('常用圖片庫解析與預覽路徑', () => {
     assert.equal(parsed.badgeConfig.bgImageName, '藍紋');
     assert.equal(parsed.badgeConfig.bgFlipX, true);
     assert.equal(parsed.badgeConfig.bgFlipY, true);
+  });
+
+  it('圖片色彩調整：亮度／對比／飽和度／色相／反相／重新著色與範本解析', () => {
+    assert.equal(normalizeImageAdjust({ brightness: 0, contrast: 0, saturation: 0, hue: 0 }), undefined);
+    assert.deepEqual(
+      parseImageAdjust({
+        brightness: 150,
+        contrast: -150,
+        saturation: -100,
+        hue: 200,
+        invert: true,
+        recolorMode: 'solid',
+        recolorColor: '#2563eb',
+      }),
+      {
+        brightness: 100,
+        contrast: -100,
+        saturation: -100,
+        hue: 180,
+        invert: true,
+        recolorMode: 'solid',
+        recolorColor: '#2563eb',
+      },
+    );
+
+    const pxDark = new Uint8ClampedArray([100, 150, 200, 255, 50, 60, 70, 0]);
+    applyImageAdjustToPixels(pxDark, { brightness: -100 });
+    assert.deepEqual(Array.from(pxDark), [0, 0, 0, 255, 50, 60, 70, 0]);
+
+    const pxBright = new Uint8ClampedArray([100, 150, 200, 255]);
+    applyImageAdjustToPixels(pxBright, { brightness: 100 });
+    assert.deepEqual(Array.from(pxBright), [255, 255, 255, 255]);
+
+    const pxFlat = new Uint8ClampedArray([20, 220, 80, 255]);
+    applyImageAdjustToPixels(pxFlat, { contrast: -100 });
+    assert.deepEqual(Array.from(pxFlat), [128, 128, 128, 255]);
+
+    const pxGray = new Uint8ClampedArray([255, 0, 0, 255]);
+    applyImageAdjustToPixels(pxGray, { saturation: -100 });
+    assert.equal(pxGray[0], pxGray[1]);
+    assert.equal(pxGray[1], pxGray[2]);
+
+    const pxHue = new Uint8ClampedArray([255, 0, 0, 255]);
+    applyImageAdjustToPixels(pxHue, { hue: 120 });
+    assert.deepEqual(Array.from(pxHue), [0, 255, 0, 255]);
+
+    const pxInv = new Uint8ClampedArray([10, 20, 30, 180]);
+    applyImageAdjustToPixels(pxInv, { invert: true });
+    assert.deepEqual(Array.from(pxInv), [245, 235, 225, 180]);
+
+    const pxSolid = new Uint8ClampedArray([10, 20, 30, 128]);
+    applyImageAdjustToPixels(pxSolid, { recolorMode: 'solid', recolorColor: '#ff0000' });
+    assert.deepEqual(Array.from(pxSolid), [255, 0, 0, 128]);
+
+    const pxTint = new Uint8ClampedArray([0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255]);
+    applyImageAdjustToPixels(pxTint, { recolorMode: 'tint', recolorColor: '#0000ff' });
+    assert.deepEqual(Array.from(pxTint.slice(0, 4)), [0, 0, 0, 255]);
+    assert.ok(pxTint[6] >= 250 && pxTint[4] <= 4, 'midtone should map to target blue');
+    assert.deepEqual(Array.from(pxTint.slice(8, 12)), [255, 255, 255, 255]);
+
+    const parsedTpl = parseTemplateJson({
+      version: 1,
+      badgeConfig: {
+        ...INITIAL_BADGE_CONFIG,
+        backgroundImage: './images/bg-1.png',
+        bgImageAdjust: { brightness: 20, recolorMode: 'tint', recolorColor: '#16a34a' },
+        elements: [
+          {
+            id: 'img-adj-1',
+            type: 'image',
+            content: 'Logo',
+            x: 10,
+            y: 10,
+            width: 60,
+            height: 60,
+            imageUrl: './images/img-1.png',
+            flipX: true,
+            flipY: true,
+            imageAdjust: {
+              contrast: 30,
+              invert: true,
+              recolorMode: 'solid',
+              recolorColor: '#ffffff',
+            },
+          },
+        ],
+      },
+    });
+    assert.deepEqual(parsedTpl.badgeConfig.bgImageAdjust, {
+      brightness: 20,
+      recolorMode: 'tint',
+      recolorColor: '#16a34a',
+    });
+    assert.equal(parsedTpl.badgeConfig.elements[0].flipX, true);
+    assert.equal(parsedTpl.badgeConfig.elements[0].flipY, true);
+    assert.deepEqual(parsedTpl.badgeConfig.elements[0].imageAdjust, {
+      contrast: 30,
+      invert: true,
+      recolorMode: 'solid',
+      recolorColor: '#ffffff',
+    });
   });
 });

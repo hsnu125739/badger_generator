@@ -18,6 +18,17 @@ export type ShapeDecoId = string;
 export type GradientDir = 'diag-br' | 'right' | 'down' | 'diag-bl' | 'radial';
 export type CornerPos = 'br' | 'bl' | 'tr' | 'tl';
 export type GlowPos = 'tr-bl' | 'tl-br' | 'all';
+export type ImageRecolorMode = 'none' | 'solid' | 'tint';
+
+export interface ImageAdjust {
+  brightness?: number; // -100..100（預設 0）
+  contrast?: number; // -100..100（預設 0）
+  saturation?: number; // -100..100（預設 0，-100 為灰階）
+  hue?: number; // -180..180（預設 0）
+  invert?: boolean; // 顏色反相
+  recolorMode?: ImageRecolorMode; // none / solid（單色覆蓋）/ tint（色調染色）
+  recolorColor?: string; // 重新著色顏色
+}
 
 export interface BgPatternConfig {
   id: BgTextureId;
@@ -63,6 +74,9 @@ export interface BadgeElement {
   rotation?: number; // 旋轉角度 (-180 ~ 180 度)，支援所有物件
   imageUrl?: string;
   opacity?: number; // 圖片不透明度 (0..100，預設 100)
+  flipX?: boolean; // 圖片左右翻轉
+  flipY?: boolean; // 圖片上下翻轉
+  imageAdjust?: ImageAdjust; // 圖片色彩調整與重新著色
   zIndex: number;
   scale?: number;
   origWidth?: number;
@@ -88,6 +102,7 @@ export interface BadgeConfig {
   bgPattern?: BgPatternConfig; // 內建樣式背景參數（上傳自訂圖片或移除背景時清除）
   bgFlipX?: boolean; // 背景水平（左右）翻轉
   bgFlipY?: boolean; // 背景垂直（上下）翻轉
+  bgImageAdjust?: ImageAdjust; // 背景圖片色彩調整與重新著色（套用樣式或移除背景時清除）
   bgOpacity: number; // 0-100
   bgOriginalWidth?: number; // mm
   bgOriginalHeight?: number; // mm

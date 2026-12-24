@@ -1,7 +1,7 @@
 import { useRef, useLayoutEffect, useState } from 'react';
 import type { BadgeElement, StrokeStyle } from '../types.ts';
 import { buildWavePath } from '../utils/badge.ts';
-import { resolveImageUrl } from '../utils/imageLibrary.ts';
+import { useFilteredImageUrl } from '../utils/imageFilter.ts';
 
 interface Props {
   element: BadgeElement;
@@ -198,6 +198,10 @@ export default function ElementContent({ element, displayText }: Props) {
   const [scale, setScale] = useState(1);
   const [singleLineWrapJustify, setSingleLineWrapJustify] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const filteredImageUrl = useFilteredImageUrl(
+    element.type === 'image' ? element.imageUrl : undefined,
+    element.type === 'image' ? element.imageAdjust : undefined,
+  );
 
   const isTextLike = element.type === 'text' || element.type === 'data';
   const isShrink = isTextLike && element.overflow === 'shrink';
@@ -289,9 +293,13 @@ export default function ElementContent({ element, displayText }: Props) {
   }
 
   if (element.type === 'image') {
-    const imageUrl = resolveImageUrl(element.imageUrl);
+    const imageUrl = filteredImageUrl;
     const showFallback = !imageUrl || failedUrl === imageUrl;
     const isExternalUrl = Boolean(imageUrl && /^https?:\/\//i.test(imageUrl));
+    const flipTransform =
+      element.flipX || element.flipY
+        ? `scale(${element.flipX ? -1 : 1}, ${element.flipY ? -1 : 1})`
+        : undefined;
     return (
       <div
         style={{
@@ -315,6 +323,7 @@ export default function ElementContent({ element, displayText }: Props) {
               height: '100%',
               objectFit: 'contain',
               opacity: Math.max(0, Math.min(100, element.opacity ?? 100)) / 100,
+              ...(flipTransform ? { transform: flipTransform } : {}),
               pointerEvents: 'none',
             }}
           />

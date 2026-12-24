@@ -49,17 +49,8 @@ import {
   type ResizeRect,
 } from '../utils/badge.ts';
 import { EXTENDED_FONT_OPTIONS, type FontOption } from '../utils/fonts.ts';
-import {
-  deleteLibraryImageInGas,
-  extractUploadableImage,
-  fetchAdminImageLibrary,
-  fetchImageLibrary,
-  getLibraryImageUrl,
-  renameLibraryImageInGas,
-  reorderLibraryImagesInGas,
-  resolveImageUrl,
-  uploadLibraryImageToGas,
-} from '../utils/imageLibrary.ts';
+import { getLibraryImageUrl, resolveImageUrl } from '../utils/imageLibrary.ts';
+import { useImageLibraryBucket } from '../hooks/useImageLibraryBucket.ts';
 
 interface Props {
   state: AppState;
@@ -175,10 +166,6 @@ export default function Step2({
   const [showGuides, setShowGuides] = useState(true);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [imageMenuOpen, setImageMenuOpen] = useState(false);
-  const [libraryImages, setLibraryImages] = useState<ImageLibraryItem[] | null>(null);
-  const [libraryLoading, setLibraryLoading] = useState(false);
-  const [libraryBusy, setLibraryBusy] = useState(false);
-  const [libraryError, setLibraryError] = useState<string | null>(null);
   const [snapGuides, setSnapGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
   const [elementDraft, setElementDraft] = useState<{
     id: string;
@@ -242,23 +229,27 @@ export default function Step2({
   }, [shapeMenuOpen, imageMenuOpen]);
 
   // 首次點開圖片選單才按需載入 ./images/index.json（首頁零負擔）
-  useEffect(() => {
-    if (!imageMenuOpen || libraryImages !== null) return;
-    let active = true;
-    setLibraryLoading(true);
-    setLibraryError(null);
-    void fetchImageLibrary(isAdminMode)
-      .then((lib) => {
-        if (!active) return;
-        setLibraryImages(lib.images);
-      })
-      .finally(() => {
-        if (active) setLibraryLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [imageMenuOpen, libraryImages, isAdminMode]);
+  const {
+    items: libraryImages,
+    loading: libraryLoading,
+    busy: libraryBusy,
+    error: libraryError,
+    uploadFromEvent: handleAdminUploadLibraryImage,
+    sync: handleAdminSyncLibrary,
+    rename: handleAdminRenameLibraryImage,
+    move: handleAdminMoveLibraryImage,
+    remove: handleAdminDeleteLibraryImage,
+  } = useImageLibraryBucket({
+    bucket: 'images',
+    enabled: imageMenuOpen,
+    isAdminMode,
+    readImage: readImageFile,
+    onUploadSuccess: (label) =>
+      setTemplateMsg({
+        type: 'ok',
+        text: `已新增常用圖片「${label}」（約 1–3 分鐘對所有人生效）`,
+      }),
+  });
 
   const syncHistoryCounts = useCallback(() => {
     setHistoryCounts({
@@ -683,112 +674,6 @@ export default function Step2({
     }));
     setSelectedId(newElement.id);
     setImageMenuOpen(false);
-  };
-
-  const handleAdminUploadLibraryImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const input = e.target;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file || libraryBusy) return;
-    setLibraryError(null);
-    try {
-      const { dataUrl, width, height } = await readImageFile(file);
-      const { ext, base64 } = extractUploadableImage(file, dataUrl);
-      const defaultName = file.name.replace(/\.[^.]+$/, '').trim() || '常用圖片';
-      const label = window.prompt('請輸入這張常用圖片的顯示名稱：', defaultName);
-      if (label === null) return;
-      setLibraryBusy(true);
-      const { library } = await uploadLibraryImageToGas({
-        label: label.trim() || defaultName,
-        ext,
-        base64,
-        width,
-        height,
-        dataUrl,
-      });
-      setLibraryImages(library.images);
-      setTemplateMsg({
-        type: 'ok',
-        text: `已新增常用圖片「${label.trim() || defaultName}」（約 1–3 分鐘對所有人生效）`,
-      });
-    } catch (err) {
-      setLibraryError(err instanceof Error ? err.message : '上傳常用圖片失敗');
-    } finally {
-      setLibraryBusy(false);
-    }
-  };
-
-  const handleAdminSyncLibrary = async () => {
-    if (libraryBusy) return;
-    setLibraryBusy(true);
-    setLibraryError(null);
-    try {
-      const lib = await fetchAdminImageLibrary();
-      setLibraryImages(lib.images);
-    } catch (err) {
-      setLibraryError(err instanceof Error ? err.message : '同步圖庫失敗');
-    } finally {
-      setLibraryBusy(false);
-    }
-  };
-
-  const handleAdminRenameLibraryImage = async (item: ImageLibraryItem) => {
-    if (libraryBusy) return;
-    const next = window.prompt('修改常用圖片名稱：', item.label);
-    if (next === null) return;
-    const trimmed = next.trim();
-    if (!trimmed || trimmed === item.label) return;
-    setLibraryBusy(true);
-    setLibraryError(null);
-    try {
-      const lib = await renameLibraryImageInGas(item.id, trimmed);
-      setLibraryImages(lib.images);
-    } catch (err) {
-      setLibraryError(err instanceof Error ? err.message : '更名失敗');
-    } finally {
-      setLibraryBusy(false);
-    }
-  };
-
-  const handleAdminMoveLibraryImage = async (id: string, dir: -1 | 1) => {
-    if (libraryBusy || !libraryImages) return;
-    const idx = libraryImages.findIndex((x) => x.id === id);
-    const nextIdx = idx + dir;
-    if (idx === -1 || nextIdx < 0 || nextIdx >= libraryImages.length) return;
-    const reordered = [...libraryImages];
-    const [moved] = reordered.splice(idx, 1);
-    reordered.splice(nextIdx, 0, moved);
-    setLibraryBusy(true);
-    setLibraryError(null);
-    try {
-      const lib = await reorderLibraryImagesInGas(reordered.map((x) => x.id));
-      setLibraryImages(lib.images);
-    } catch (err) {
-      setLibraryError(err instanceof Error ? err.message : '調整順序失敗');
-    } finally {
-      setLibraryBusy(false);
-    }
-  };
-
-  const handleAdminDeleteLibraryImage = async (item: ImageLibraryItem) => {
-    if (libraryBusy) return;
-    if (
-      !window.confirm(
-        `確定要從常用圖庫刪除「${item.label}」嗎？（已引用此圖片的現有模板可能會無法顯示該圖片）`,
-      )
-    ) {
-      return;
-    }
-    setLibraryBusy(true);
-    setLibraryError(null);
-    try {
-      const lib = await deleteLibraryImageInGas(item.id);
-      setLibraryImages(lib.images);
-    } catch (err) {
-      setLibraryError(err instanceof Error ? err.message : '刪除圖片失敗');
-    } finally {
-      setLibraryBusy(false);
-    }
   };
 
   const selectedElement = badgeConfig.elements.find((el) => el.id === selectedId);
