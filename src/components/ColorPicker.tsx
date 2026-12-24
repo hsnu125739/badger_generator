@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useLayoutEffect, useId } from 'react';
+import { Pipette } from 'lucide-react';
 import {
   colorToHexInput,
   hexToOutputColor,
@@ -8,6 +9,16 @@ import {
   parseColor,
   type HslaColor,
 } from '../utils/badge.ts';
+
+type EyeDropperCtor = new () => {
+  open: (options?: { signal?: AbortSignal }) => Promise<{ sRGBHex: string }>;
+};
+
+function getEyeDropperCtor(): EyeDropperCtor | null {
+  if (typeof window === 'undefined') return null;
+  const ctor = (window as Window & { EyeDropper?: EyeDropperCtor }).EyeDropper;
+  return typeof ctor === 'function' ? ctor : null;
+}
 
 interface Props {
   color: string;
@@ -49,6 +60,7 @@ export default function ColorPicker({
   const [hexInput, setHexInput] = useState(() => colorToHexInput(color));
   const [hexError, setHexError] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
+  const [isPicking, setIsPicking] = useState(false);
   const [panelPos, setPanelPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -56,9 +68,12 @@ export default function ColorPicker({
   const panelRef = useRef<HTMLDivElement>(null);
   const lastEmittedRef = useRef<string | null>(null);
   const isScrubbingRef = useRef(false);
+  const isPickingRef = useRef(false);
+  const eyeDropperAbortRef = useRef<AbortController | null>(null);
   const onScrubEndRef = useRef(onScrubEnd);
   onScrubEndRef.current = onScrubEnd;
   const panelId = useId();
+  const hasEyeDropper = getEyeDropperCtor() !== null;
 
   const canBeTransparent = allowTransparent && !hideAlpha;
 
@@ -86,7 +101,13 @@ export default function ColorPicker({
     if (!isOpen) endScrub();
   }, [isOpen]);
 
-  useEffect(() => () => endScrub(), []);
+  useEffect(
+    () => () => {
+      endScrub();
+      eyeDropperAbortRef.current?.abort();
+    },
+    [],
+  );
 
   useEffect(() => {
     // 僅略過自己剛發出的相同值，避免值未變時旗標卡死而吞掉外部同步
@@ -149,12 +170,14 @@ export default function ColorPicker({
   useEffect(() => {
     if (!isOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
+      if (isPickingRef.current) return;
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (isPickingRef.current) return;
         event.stopPropagation();
         setIsOpen(false);
         triggerRef.current?.focus();
@@ -221,6 +244,36 @@ export default function ColorPicker({
     setHexError(false);
     lastEmittedRef.current = output;
     onChange(output);
+  };
+
+  const handleEyeDropper = async () => {
+    const Ctor = getEyeDropperCtor();
+    if (!Ctor || isPickingRef.current) return;
+    const controller = new AbortController();
+    eyeDropperAbortRef.current = controller;
+    isPickingRef.current = true;
+    setIsPicking(true);
+    try {
+      const eyeDropper = new Ctor();
+      const result = await eyeDropper.open({ signal: controller.signal });
+      const normalized = normalizeHex(result.sRGBHex);
+      if (!normalized) return;
+      const output = normalized.slice(0, 7);
+      const parsed = parseColor(output);
+      setHsla(hideAlpha ? { ...parsed, a: 1 } : parsed);
+      setHexInput(output);
+      setHexError(false);
+      lastEmittedRef.current = output;
+      onChange(output);
+    } catch {
+      // 使用者按 Esc 取消吸色或瀏覽器中斷時靜默結束
+    } finally {
+      if (eyeDropperAbortRef.current === controller) {
+        eyeDropperAbortRef.current = null;
+      }
+      isPickingRef.current = false;
+      setIsPicking(false);
+    }
   };
 
   const displayColorText = color.toLowerCase() === 'transparent' ? '透明' : color.toUpperCase();
@@ -297,25 +350,43 @@ export default function ColorPicker({
             <label htmlFor={`${panelId}-hex`} className="block text-xs text-gray-500 mb-1">
               Hex 色碼{canBeTransparent ? '（或 transparent）' : ''}
             </label>
-            <input
-              id={`${panelId}-hex`}
-              type="text"
-              value={hexInput}
-              onChange={(e) => handleHexChange(e.target.value)}
-              onBlur={() => {
-                if (hexError) {
-                  setHexInput(colorToHexInput(color));
-                  setHexError(false);
-                }
-              }}
-              placeholder="#000000"
-              aria-invalid={hexError}
-              className={`w-full border rounded-lg px-2.5 py-1.5 text-sm font-mono focus:ring-2 outline-none ${
-                hexError
-                  ? 'border-red-400 focus:ring-red-300'
-                  : 'border-gray-300 focus:ring-indigo-500'
-              }`}
-            />
+            <div className="flex items-center gap-1.5">
+              <input
+                id={`${panelId}-hex`}
+                type="text"
+                value={hexInput}
+                onChange={(e) => handleHexChange(e.target.value)}
+                onBlur={() => {
+                  if (hexError) {
+                    setHexInput(colorToHexInput(color));
+                    setHexError(false);
+                  }
+                }}
+                placeholder="#000000"
+                aria-invalid={hexError}
+                className={`flex-1 min-w-0 border rounded-lg px-2.5 py-1.5 text-sm font-mono focus:ring-2 outline-none ${
+                  hexError
+                    ? 'border-red-400 focus:ring-red-300'
+                    : 'border-gray-300 focus:ring-indigo-500'
+                }`}
+              />
+              {hasEyeDropper && (
+                <button
+                  type="button"
+                  disabled={isPicking}
+                  onClick={() => void handleEyeDropper()}
+                  title="從畫面吸取顏色（滴管）"
+                  aria-label="從畫面吸取顏色"
+                  className={`h-[34px] w-[34px] shrink-0 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                    isPicking
+                      ? 'border-indigo-400 bg-indigo-50 text-indigo-600'
+                      : 'border-gray-300 bg-white text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-400'
+                  }`}
+                >
+                  <Pipette size={15} />
+                </button>
+              )}
+            </div>
             {hexError && <p className="text-[11px] text-red-500 mt-1">請輸入有效的色碼，例如 #1A2B3C</p>}
           </div>
 

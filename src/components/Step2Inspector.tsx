@@ -34,6 +34,7 @@ import {
   Loader2,
   FlipHorizontal2,
   FlipVertical2,
+  Sparkles,
 } from 'lucide-react';
 import type {
   BadgeConfig,
@@ -1103,6 +1104,14 @@ export default function Step2Inspector({
                   <input type="file" accept="image/*" className="hidden" onChange={handleBackgroundUpload} />
                 </label>
               )}
+            </div>
+
+            {/* 快速套用（內建背景圖片／背景樣式／形狀裝飾） */}
+            <div className="pt-3 border-t border-gray-100 space-y-2.5">
+              <h4 className="font-semibold text-gray-700 text-sm flex items-center gap-1.5">
+                <Sparkles size={15} />
+                <span>快速套用</span>
+              </h4>
 
               {/* 內建背景圖片（按需載入 ./images/index.json 的 backgrounds 清單） */}
               <details
