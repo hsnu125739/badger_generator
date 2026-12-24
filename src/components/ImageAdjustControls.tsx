@@ -2,10 +2,11 @@ import React, { useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import type { ImageAdjust, ImageRecolorMode } from '../types.ts';
 import ColorPicker from './ColorPicker.tsx';
-import { hasImageAdjust } from '../utils/imageFilter.ts';
+import { hasImageAdjust, useImageHasTransparency } from '../utils/imageFilter.ts';
 
 interface Props {
   idPrefix: string;
+  imageUrl?: string;
   adjust?: ImageAdjust;
   onChange: (patch: Partial<ImageAdjust>, coalesceKey?: string) => void;
   onReset: () => void;
@@ -36,6 +37,7 @@ const RECOLOR_MODES: { value: ImageRecolorMode; label: string }[] = [
 
 export default function ImageAdjustControls({
   idPrefix,
+  imageUrl,
   adjust,
   onChange,
   onReset,
@@ -46,6 +48,11 @@ export default function ImageAdjustControls({
   const [open, setOpen] = useState(modified);
   const recolorMode: ImageRecolorMode = adjust?.recolorMode ?? 'none';
   const recolorColor = adjust?.recolorColor ?? DEFAULT_RECOLOR;
+  const hasTransparency = useImageHasTransparency(open ? imageUrl : undefined);
+  const allowSolid = hasTransparency || recolorMode === 'solid';
+  const recolorModes = allowSolid
+    ? RECOLOR_MODES
+    : RECOLOR_MODES.filter((m) => m.value !== 'solid');
 
   return (
     <details
@@ -104,8 +111,8 @@ export default function ImageAdjustControls({
         {/* 重新著色 */}
         <div className="space-y-1.5 pt-1 border-t border-slate-200/60">
           <span className="block text-[11px] text-slate-600">重新著色</span>
-          <div className="grid grid-cols-3 gap-1">
-            {RECOLOR_MODES.map((m) => {
+          <div className={`grid gap-1 ${allowSolid ? 'grid-cols-3' : 'grid-cols-2'}`}>
+            {recolorModes.map((m) => {
               const active = recolorMode === m.value;
               return (
                 <button

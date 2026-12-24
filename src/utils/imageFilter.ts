@@ -10,6 +10,8 @@ const MAX_SOURCE_CACHE = 20;
 const resultCache = new Map<string, string>();
 const inFlightCache = new Map<string, Promise<string>>();
 const sourceImageCache = new Map<string, Promise<HTMLImageElement>>();
+const transparencyCache = new Map<string, boolean>();
+const transparencyInFlight = new Map<string, Promise<boolean>>();
 
 function clampNum(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(v)));
@@ -503,4 +505,76 @@ export function useFilteredImageUrl(
   if (syncHit) return syncHit;
   if (rendered && rendered.src === resolved) return rendered.url;
   return resolved;
+}
+
+function isDefinitelyOpaqueUrl(url: string): boolean {
+  return /^data:image\/jpe?g\b/i.test(url) || /\.jpe?g(\?|#|$)/i.test(url);
+}
+
+/** 偵測圖片是否含有透明像素（alpha < 250），供介面決定是否顯示「單色覆蓋」 */
+export async function detectImageHasTransparency(rawUrl: string | undefined): Promise<boolean> {
+  const resolved = resolveImageUrl(rawUrl);
+  if (!resolved || isDefinitelyOpaqueUrl(resolved)) return false;
+  if (typeof document === 'undefined') return false;
+
+  const cached = transparencyCache.get(resolved);
+  if (cached !== undefined) return cached;
+
+  const inflight = transparencyInFlight.get(resolved);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    try {
+      const img = await loadSourceImage(resolved);
+      const scale = Math.min(1, 512 / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return false;
+      ctx.drawImage(img, 0, 0, w, h);
+      const { data } = ctx.getImageData(0, 0, w, h);
+      let hasTransparent = false;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] < 250) {
+          hasTransparent = true;
+          break;
+        }
+      }
+      cacheSet(transparencyCache, resolved, hasTransparent, MAX_RESULT_CACHE);
+      return hasTransparent;
+    } catch {
+      return false;
+    } finally {
+      transparencyInFlight.delete(resolved);
+    }
+  })();
+
+  transparencyInFlight.set(resolved, task);
+  return task;
+}
+
+/** React hook：按需偵測圖片是否含透明像素（傳入 undefined 時不執行掃描） */
+export function useImageHasTransparency(rawUrl: string | undefined): boolean {
+  const resolved = resolveImageUrl(rawUrl);
+  const syncHit =
+    !resolved || isDefinitelyOpaqueUrl(resolved) ? false : transparencyCache.get(resolved);
+  const [detected, setDetected] = useState<{ src: string; value: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!resolved || syncHit !== undefined) return;
+    let mounted = true;
+    void detectImageHasTransparency(rawUrl).then((value) => {
+      if (mounted) setDetected({ src: resolved, value });
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [rawUrl, resolved, syncHit]);
+
+  if (syncHit !== undefined) return syncHit;
+  if (detected && resolved && detected.src === resolved) return detected.value;
+  return false;
 }

@@ -1089,6 +1089,7 @@ export default function Step2Inspector({
                     {!badgeConfig.bgPattern && (
                       <ImageAdjustControls
                         idPrefix="bg-img-adj"
+                        imageUrl={badgeConfig.backgroundImage ?? undefined}
                         adjust={badgeConfig.bgImageAdjust}
                         onChange={(patch, key) => updateBgImageAdjust(patch, key)}
                         onReset={() => updateBgImageAdjust(null)}
@@ -2158,6 +2159,7 @@ export default function Step2Inspector({
                   <ImageAdjustControls
                     key={selectedElement.id}
                     idPrefix={`el-img-adj-${selectedElement.id}`}
+                    imageUrl={selectedElement.imageUrl}
                     adjust={selectedElement.imageAdjust}
                     onChange={(patch, key) =>
                       updateElementImageAdjust(selectedElement.id, patch, key)
