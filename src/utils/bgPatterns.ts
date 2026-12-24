@@ -266,18 +266,19 @@ const GRADIENT_COORDS: Record<Exclude<GradientDir, 'radial'>, [number, number, n
   'diag-bl': [1, 0, 0, 1],
 };
 
-// 原始曲線寬度橫跨 x:[98..360] (262)，正規化至 [0..360] 以確保寬高限制百分比精準
-const nx = (x: number) => (((x - 98) * 360) / 262).toFixed(1);
-
-/** 角落多曲線裝飾背景（依主色衍生層次，並精準依角落縮放寬高限制百分比） */
+/** 角落多曲線裝飾背景（平緩組 2 層大曲度 S 弧 × 傾斜組 2 層不交錯微凹弧，半透明相鄰色相疊層） */
 function buildCornerCurvesSvg(pattern: BgPatternConfig): string {
   const { h, s, l } = parseColor(pattern.color1);
-  const sat = s < 10 ? 20 : s;
-  const dark = hslColor(h, Math.min(88, sat + 8), Math.max(26, l - 10));
-  const mid = hslColor(h, sat, Math.min(68, l + 8));
-  const light = hslColor(h - 14, Math.max(38, sat - 8), Math.min(84, l + 24));
-  const pale = hslColor(h - 14, Math.max(30, sat - 18), 94);
-  const edgeWash = hslColor(h - 10, Math.max(25, sat - 20), 92);
+  const sat = s < 10 ? 28 : Math.min(92, Math.max(55, s));
+  const baseL = Math.max(42, Math.min(64, l));
+
+  // 相鄰色相微偏移：平緩組偏冷柔淡（-42° / -16°），傾斜組偏深主色（+6° / +14°）
+  const flatCool = hslColor(h - 42, Math.max(48, sat - 4), Math.min(82, baseL + 24));
+  const flatMid = hslColor(h - 16, sat, Math.min(72, baseL + 12));
+  const mainTone = hslColor(h, sat, baseL);
+  const steepLight = hslColor(h + 6, sat, Math.min(72, baseL + 14));
+  const steepDeep = hslColor(h + 14, Math.min(94, sat + 6), Math.max(36, baseL - 6));
+  const edgeWash = hslColor(h - 8, Math.max(12, sat - 45), 95);
 
   const widthPct = clamp(pattern.widthPct ?? 70, BG_PATTERN_LIMITS.widthPct);
   const heightPct = clamp(pattern.heightPct ?? 100, BG_PATTERN_LIMITS.heightPct);
@@ -285,13 +286,12 @@ function buildCornerCurvesSvg(pattern: BgPatternConfig): string {
   const cornerFlip = CORNER_FLIP_TRANSFORM[pattern.corner ?? 'br'];
   const curveScale = `translate(360 216) scale(${(widthPct / 100).toFixed(3)} ${(heightPct / 100).toFixed(3)}) translate(-360 -216)`;
 
+  // 皆採單段三次貝茲確保 C∞ 無折角；平緩組曲度較大、傾斜組 2 層互不交錯且曲度舒展
   const ribbons = `
-    <path d="M${nx(188)} 216 C${nx(252)} 146, ${nx(296)} 72, 360 0 L360 216 Z" fill="url(#r1)"/>
-    <path d="M${nx(236)} 216 C${nx(288)} 156, ${nx(324)} 88, 360 12 L360 216 Z" fill="url(#r2)"/>
-    <path d="M${nx(276)} 216 C${nx(318)} 164, ${nx(344)} 108, 360 36 L360 216 Z" fill="#ffffff" fill-opacity="0.22"/>
-    <path d="M${nx(98)} 216 C${nx(178)} 160, ${nx(276)} 176, 360 118 L360 216 Z" fill="url(#r3)"/>
-    <path d="M${nx(138)} 216 C${nx(214)} 176, ${nx(296)} 164, 360 134 L360 164 C${nx(290)} 190, ${nx(218)} 198, ${nx(182)} 216 Z" fill="url(#r4)"/>
-    <path d="M${nx(258)} 216 C${nx(302)} 194, ${nx(336)} 174, 360 156 L360 216 Z" fill="#ffffff" fill-opacity="0.5"/>`;
+    <path d="M0 216 C82 162, 212 198, 360 108 L360 216 Z" fill="url(#f1)"/>
+    <path d="M68 216 C166 178, 268 192, 360 144 L360 216 Z" fill="url(#f2)"/>
+    <path d="M162 216 C230 156, 296 86, 360 0 L360 216 Z" fill="url(#s1)"/>
+    <path d="M222 216 C274 172, 320 120, 360 58 L360 216 Z" fill="url(#s2)"/>`;
 
   const body = `
     <rect width="360" height="216" fill="url(#bg)" fill-opacity="${washAlpha}"/>
@@ -299,27 +299,28 @@ function buildCornerCurvesSvg(pattern: BgPatternConfig): string {
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 216" preserveAspectRatio="none">
     <defs>
-      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="0.4">
-        <stop offset="0%" stop-color="${edgeWash}"/>
-        <stop offset="32%" stop-color="#ffffff"/>
-        <stop offset="78%" stop-color="#ffffff"/>
-        <stop offset="100%" stop-color="${pale}"/>
+      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="0.6">
+        <stop offset="0%" stop-color="#ffffff"/>
+        <stop offset="55%" stop-color="#ffffff"/>
+        <stop offset="100%" stop-color="${edgeWash}"/>
       </linearGradient>
-      <linearGradient id="r1" x1="0.2" y1="1" x2="0.9" y2="0">
-        <stop offset="0%" stop-color="${dark}"/>
-        <stop offset="100%" stop-color="${mid}"/>
+      <linearGradient id="f1" x1="0" y1="0.8" x2="1" y2="0.3">
+        <stop offset="0%" stop-color="${flatCool}" stop-opacity="0.34"/>
+        <stop offset="52%" stop-color="${flatMid}" stop-opacity="0.28"/>
+        <stop offset="100%" stop-color="${mainTone}" stop-opacity="0.42"/>
       </linearGradient>
-      <linearGradient id="r2" x1="0" y1="0.8" x2="1" y2="0.1">
-        <stop offset="0%" stop-color="${mid}" stop-opacity="0.82"/>
-        <stop offset="100%" stop-color="${dark}" stop-opacity="0.72"/>
+      <linearGradient id="f2" x1="0" y1="0.7" x2="1" y2="0.4">
+        <stop offset="0%" stop-color="${flatMid}" stop-opacity="0.24"/>
+        <stop offset="100%" stop-color="${steepDeep}" stop-opacity="0.38"/>
       </linearGradient>
-      <linearGradient id="r3" x1="0" y1="1" x2="1" y2="0.3">
-        <stop offset="0%" stop-color="${light}" stop-opacity="0.88"/>
-        <stop offset="100%" stop-color="${pale}" stop-opacity="0.95"/>
+      <linearGradient id="s1" x1="0.1" y1="1" x2="0.95" y2="0">
+        <stop offset="0%" stop-color="${flatMid}" stop-opacity="0.26"/>
+        <stop offset="55%" stop-color="${steepLight}" stop-opacity="0.34"/>
+        <stop offset="100%" stop-color="${mainTone}" stop-opacity="0.42"/>
       </linearGradient>
-      <linearGradient id="r4" x1="0" y1="0.5" x2="1" y2="0.5">
-        <stop offset="0%" stop-color="#ffffff" stop-opacity="0.78"/>
-        <stop offset="100%" stop-color="${light}" stop-opacity="0.52"/>
+      <linearGradient id="s2" x1="0.15" y1="1" x2="0.95" y2="0.1">
+        <stop offset="0%" stop-color="${mainTone}" stop-opacity="0.24"/>
+        <stop offset="100%" stop-color="${steepDeep}" stop-opacity="0.44"/>
       </linearGradient>
     </defs>
     <rect width="360" height="216" fill="#ffffff"/>
