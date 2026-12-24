@@ -638,7 +638,7 @@ export default function App() {
       <header className="no-print bg-white/95 backdrop-blur-sm px-3 sm:px-5 h-14 flex items-center justify-between border-b border-slate-200 gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-            <IdCard size={18} strokeWidth={2.2} />
+            <IdCard size={24} strokeWidth={2.4} />
           </div>
           <h1 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight truncate">
             名牌設計產生器
