@@ -244,7 +244,7 @@ export default function BgPatternControls({
           <PatternSlider
             id="pat-curve-w"
             label="寬度限制"
-            value={pat.widthPct ?? 80}
+            value={pat.widthPct ?? 88}
             min={BG_PATTERN_LIMITS.widthPct[0]}
             max={BG_PATTERN_LIMITS.widthPct[1]}
             unit="%"
@@ -254,7 +254,7 @@ export default function BgPatternControls({
           <PatternSlider
             id="pat-curve-h"
             label="高度限制"
-            value={pat.heightPct ?? 88}
+            value={pat.heightPct ?? 80}
             min={BG_PATTERN_LIMITS.heightPct[0]}
             max={BG_PATTERN_LIMITS.heightPct[1]}
             unit="%"

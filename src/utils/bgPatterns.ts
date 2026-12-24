@@ -194,8 +194,8 @@ export function createDefaultBgPattern(
         id,
         color1: themeColor,
         corner: 'br',
-        widthPct: 80,
-        heightPct: 88,
+        widthPct: 88,
+        heightPct: 80,
         washOpacity: 100,
       };
     case 'low-poly':
@@ -280,8 +280,8 @@ function buildCornerCurvesSvg(pattern: BgPatternConfig): string {
   const steepDeep = hslColor(h + 14, Math.min(94, sat + 6), Math.max(36, baseL - 6));
   const edgeWash = hslColor(h - 8, Math.max(12, sat - 45), 95);
 
-  const widthPct = clamp(pattern.widthPct ?? 80, BG_PATTERN_LIMITS.widthPct);
-  const heightPct = clamp(pattern.heightPct ?? 88, BG_PATTERN_LIMITS.heightPct);
+  const widthPct = clamp(pattern.widthPct ?? 88, BG_PATTERN_LIMITS.widthPct);
+  const heightPct = clamp(pattern.heightPct ?? 80, BG_PATTERN_LIMITS.heightPct);
   const washAlpha = Number((clamp(pattern.washOpacity ?? 100, BG_PATTERN_LIMITS.washOpacity) / 100).toFixed(2));
   const cornerFlip = CORNER_FLIP_TRANSFORM[pattern.corner ?? 'br'];
   const curveScale = `translate(360 216) scale(${(widthPct / 100).toFixed(3)} ${(heightPct / 100).toFixed(3)}) translate(-360 -216)`;
@@ -291,7 +291,7 @@ function buildCornerCurvesSvg(pattern: BgPatternConfig): string {
   // 傾斜組 s1 (右 100% → 底 55%)、s2 (右 75% → 底 40%，右往左柔緩微凸再凹回) 互不交錯
   const ribbons = `
     <path d="M0 216 C88 156, 252 206, 360 162 L360 216 Z" fill="url(#f1)"/>
-    <path d="M72 216 C152 160, 278 188, 360 97 L360 216 Z" fill="url(#f2)"/>
+    <path d="M72 216 C152 160, 275 178, 360 97 L360 216 Z" fill="url(#f2)"/>
     <path d="M162 216 C230 156, 296 86, 360 0 L360 216 Z" fill="url(#s1)"/>
     <path d="M216 216 C272 172, 308 103, 360 54 L360 216 Z" fill="url(#s2)"/>`;
 
