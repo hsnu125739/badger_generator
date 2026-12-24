@@ -22,8 +22,14 @@ import {
 import type { AppState, BadgeConfig, CatalogTemplate } from '../types.ts';
 import type { UpdateStateFn } from '../App.tsx';
 import BadgeSurface from './BadgeSurface.tsx';
-import { INITIAL_BADGE_CONFIG, SCALE, decodeCsvBuffer, parseSheetRows } from '../utils/badge.ts';
-import { applyTemplateWithColumns } from '../utils/catalog.ts';
+import {
+  BADGE_PRESETS,
+  INITIAL_BADGE_CONFIG,
+  SCALE,
+  decodeCsvBuffer,
+  parseSheetRows,
+} from '../utils/badge.ts';
+import { applyTemplateWithColumns, formatBadgeSizeKey } from '../utils/catalog.ts';
 
 interface Props {
   state: AppState;
@@ -31,7 +37,7 @@ interface Props {
   templates: CatalogTemplate[];
   templatesLoading?: boolean;
   isAdminMode?: boolean;
-  onAdminNewTemplate?: () => void;
+  onAdminNewTemplate?: (size?: { width: number; height: number }) => void;
   onAdminEditTemplate?: (tpl: CatalogTemplate) => void;
   onAdminDeleteTemplate?: (id: string) => void;
   onAdminMoveTemplate?: (id: string, dir: -1 | 1) => void;
@@ -132,6 +138,9 @@ export default function Step1({
   const [selectedTemplate, setSelectedTemplate] = useState<TemplateSelection>(
     hasExistingDesign ? 'saved' : 'blank',
   );
+  const [selectedSizeKey, setSelectedSizeKey] = useState<string>(() =>
+    formatBadgeSizeKey(BADGE_PRESETS[0].width, BADGE_PRESETS[0].height),
+  );
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -181,17 +190,69 @@ export default function Step1({
     }, 2200);
   };
 
-  // 目錄重新載入或還原後，若目前選取的模板已不存在，自動回退至空白
+  const sizeOptions = useMemo(() => {
+    const options: { key: string; label: string; width: number; height: number }[] =
+      BADGE_PRESETS.map((p) => ({
+        key: formatBadgeSizeKey(p.width, p.height),
+        label: p.label,
+        width: p.width,
+        height: p.height,
+      }));
+    const seen = new Set(options.map((o) => o.key));
+    for (const tpl of templates) {
+      const key = formatBadgeSizeKey(tpl.badgeConfig.width, tpl.badgeConfig.height);
+      if (!seen.has(key)) {
+        seen.add(key);
+        options.push({
+          key,
+          label: `自訂 (${key})`,
+          width: tpl.badgeConfig.width,
+          height: tpl.badgeConfig.height,
+        });
+      }
+    }
+    return options;
+  }, [templates]);
+
+  const activeSizeOption = useMemo(
+    () => sizeOptions.find((o) => o.key === selectedSizeKey) ?? sizeOptions[0],
+    [sizeOptions, selectedSizeKey],
+  );
+
+  const filteredTemplates = useMemo(
+    () =>
+      templates.filter(
+        (t) =>
+          formatBadgeSizeKey(t.badgeConfig.width, t.badgeConfig.height) === activeSizeOption.key,
+      ),
+    [templates, activeSizeOption.key],
+  );
+
+  const handleSizeFilterChange = (nextKey: string) => {
+    setSelectedSizeKey(nextKey);
+    if (selectedTemplate !== 'saved' && selectedTemplate !== 'blank') {
+      const current = templates.find((t) => t.id === selectedTemplate);
+      if (
+        !current ||
+        formatBadgeSizeKey(current.badgeConfig.width, current.badgeConfig.height) !== nextKey
+      ) {
+        setSelectedTemplate('blank');
+      }
+    }
+    templateRowRef.current?.scrollTo({ left: 0 });
+  };
+
+  // 目錄重新載入或切換尺寸後，若目前選取的模板不在可見清單內，自動回退至空白
   useEffect(() => {
     if (templatesLoading || selectedTemplate === 'blank') return;
     if (selectedTemplate === 'saved') {
       if (!hasExistingDesign) setSelectedTemplate('blank');
       return;
     }
-    if (!templates.some((t) => t.id === selectedTemplate)) {
+    if (!filteredTemplates.some((t) => t.id === selectedTemplate)) {
       setSelectedTemplate('blank');
     }
-  }, [templates, templatesLoading, selectedTemplate, hasExistingDesign]);
+  }, [filteredTemplates, templatesLoading, selectedTemplate, hasExistingDesign]);
 
   const excludedSet = useMemo(
     () => new Set(state.excludedColumns),
@@ -242,7 +303,7 @@ export default function Step1({
     const ro = new ResizeObserver(syncScrollState);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [syncScrollState, hasExistingDesign, templates.length, templatesLoading]);
+  }, [syncScrollState, hasExistingDesign, filteredTemplates.length, activeSizeOption.key, templatesLoading]);
 
   const scrollTemplates = (dir: -1 | 1) => {
     templateRowRef.current?.scrollBy({ left: dir * 280, behavior: 'smooth' });
@@ -552,12 +613,25 @@ export default function Step1({
         updateState({ step: targetStep });
       } else if (selectedTemplate === 'blank') {
         onClearEditingTarget?.();
-        updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: targetStep });
+        updateState({
+          badgeConfig: {
+            ...INITIAL_BADGE_CONFIG,
+            width: activeSizeOption.width,
+            height: activeSizeOption.height,
+          },
+          step: targetStep,
+        });
       } else {
         onClearEditingTarget?.();
         const tpl = templates.find((t) => t.id === selectedTemplate);
         updateState({
-          badgeConfig: tpl ? applyTemplateWithColumns(tpl, activeColumns) : INITIAL_BADGE_CONFIG,
+          badgeConfig: tpl
+            ? applyTemplateWithColumns(tpl, activeColumns)
+            : {
+                ...INITIAL_BADGE_CONFIG,
+                width: activeSizeOption.width,
+                height: activeSizeOption.height,
+              },
           step: targetStep,
         });
       }
@@ -571,6 +645,8 @@ export default function Step1({
       onClearEditingTarget,
       templates,
       activeColumns,
+      activeSizeOption.width,
+      activeSizeOption.height,
     ],
   );
 
@@ -965,8 +1041,27 @@ export default function Step1({
 
           {/* 模板選擇列（固定單列、可左右捲動） */}
           <div className="pt-2.5 border-t border-slate-100 space-y-2 min-w-0">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-slate-700 tracking-wide">選擇模板</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="step1-template-size"
+                  className="text-xs font-semibold text-slate-700 tracking-wide"
+                >
+                  選擇模板：
+                </label>
+                <select
+                  id="step1-template-size"
+                  value={activeSizeOption.key}
+                  onChange={(e) => handleSizeFilterChange(e.target.value)}
+                  className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 cursor-pointer"
+                >
+                  {sizeOptions.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <span className="text-[11px] text-slate-400">
                 {hasData ? '按「下一步」後依名單欄位自動套用' : '按「略過匯入」後依所選模板開始'}
               </span>
@@ -1014,23 +1109,39 @@ export default function Step1({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={selectedTemplate === 'blank'}
-                  onClick={() => setSelectedTemplate('blank')}
-                  className={cardBase(selectedTemplate === 'blank')}
-                >
-                  <div className="flex items-center justify-center rounded bg-slate-100/80 shrink-0 w-[100px] h-[64px]">
-                    <div className="w-[92px] h-[56px] bg-white border border-dashed border-slate-300 rounded-[2px] flex items-center justify-center text-[10px] text-slate-400">
-                      空白
-                    </div>
-                  </div>
-                  <div className="min-w-0 w-full">
-                    <div className="text-[11px] font-semibold text-slate-800 truncate">空白</div>
-                    <div className="text-[10px] text-slate-400 tabular-nums">90×54 mm</div>
-                  </div>
-                </button>
+                {(() => {
+                  const blankScale = Math.min(
+                    92 / (activeSizeOption.width * SCALE),
+                    56 / (activeSizeOption.height * SCALE),
+                  );
+                  return (
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={selectedTemplate === 'blank'}
+                      onClick={() => setSelectedTemplate('blank')}
+                      className={cardBase(selectedTemplate === 'blank')}
+                    >
+                      <div className="flex items-center justify-center rounded bg-slate-100/80 shrink-0 w-[100px] h-[64px]">
+                        <div
+                          className="bg-white border border-dashed border-slate-300 rounded-[2px] flex items-center justify-center text-[10px] text-slate-400"
+                          style={{
+                            width: `${Math.round(activeSizeOption.width * SCALE * blankScale)}px`,
+                            height: `${Math.round(activeSizeOption.height * SCALE * blankScale)}px`,
+                          }}
+                        >
+                          空白
+                        </div>
+                      </div>
+                      <div className="min-w-0 w-full">
+                        <div className="text-[11px] font-semibold text-slate-800 truncate">空白</div>
+                        <div className="text-[10px] text-slate-400 tabular-nums">
+                          {activeSizeOption.key} mm
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })()}
 
                 {templatesLoading
                   ? Array.from({ length: 4 }, (_, i) => (
@@ -1044,7 +1155,13 @@ export default function Step1({
                         <div className="w-12 h-2.5 rounded bg-slate-100 animate-pulse" />
                       </div>
                     ))
-                  : templates.map((tpl, idx) => (
+                  : filteredTemplates.length === 0 && !isAdminMode
+                    ? (
+                      <div className="flex items-center px-3 text-xs text-slate-400 shrink-0">
+                        此尺寸尚無範本，可直接以空白開始
+                      </div>
+                    )
+                    : filteredTemplates.map((tpl, idx) => (
                   <div key={tpl.id} className="relative shrink-0 flex flex-col">
                     <button
                       type="button"
@@ -1087,7 +1204,7 @@ export default function Step1({
                         </button>
                         <button
                           type="button"
-                          disabled={idx === templates.length - 1}
+                          disabled={idx === filteredTemplates.length - 1}
                           onClick={() => onAdminMoveTemplate?.(tpl.id, 1)}
                           title="向右移動"
                           aria-label={`右移「${tpl.label}」`}
@@ -1117,7 +1234,12 @@ export default function Step1({
                 {isAdminMode && !templatesLoading && (
                   <button
                     type="button"
-                    onClick={() => onAdminNewTemplate?.()}
+                    onClick={() =>
+                      onAdminNewTemplate?.({
+                        width: activeSizeOption.width,
+                        height: activeSizeOption.height,
+                      })
+                    }
                     className="flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-amber-300 bg-amber-50/50 hover:bg-amber-100/70 hover:border-amber-400 p-2 transition-colors cursor-pointer text-center shrink-0 w-[124px] h-[112px] text-amber-800"
                   >
                     <Plus size={20} />

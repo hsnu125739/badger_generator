@@ -303,6 +303,31 @@ export function moveDecoWithinSize(
   return copy;
 }
 
+/** 在同尺寸分類內與相鄰模板交換順序（不影響其他尺寸模板） */
+export function moveTemplateWithinSize(
+  items: CatalogTemplate[],
+  id: string,
+  dir: -1 | 1,
+): CatalogTemplate[] {
+  const idx = items.findIndex((item) => item.id === id);
+  if (idx === -1) return items;
+  const targetKey = formatBadgeSizeKey(
+    items[idx].badgeConfig.width,
+    items[idx].badgeConfig.height,
+  );
+  let swapIdx = -1;
+  for (let i = idx + dir; i >= 0 && i < items.length; i += dir) {
+    if (formatBadgeSizeKey(items[i].badgeConfig.width, items[i].badgeConfig.height) === targetKey) {
+      swapIdx = i;
+      break;
+    }
+  }
+  if (swapIdx === -1) return items;
+  const copy = [...items];
+  [copy[idx], copy[swapIdx]] = [copy[swapIdx], copy[idx]];
+  return copy;
+}
+
 /** 依目標名牌尺寸等比例建立形狀裝飾元素（維持 zIndex 由底到頂順序，附帶 decoId 供面板多選切換） */
 export function instantiateShapeDeco(
   deco: CatalogShapeDeco,

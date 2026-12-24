@@ -33,6 +33,7 @@ import {
   loadDefaultCatalog,
   loadRecentPublishedCatalog,
   moveDecoWithinSize,
+  moveTemplateWithinSize,
   packCanvasShapesAsDeco,
   reduceCatalogPatch,
   renameDataField,
@@ -46,16 +47,6 @@ import { ensureFontsLoaded, type FontOption } from './utils/fonts.ts';
 
 function readIsAdminParam(): boolean {
   return new URLSearchParams(window.location.search).get('edit') === 'true';
-}
-
-function moveItem<T extends { id: string }>(items: T[], id: string, dir: -1 | 1): T[] {
-  const idx = items.findIndex((item) => item.id === id);
-  const nextIdx = idx + dir;
-  if (idx === -1 || nextIdx < 0 || nextIdx >= items.length) return items;
-  const copy = [...items];
-  const [target] = copy.splice(idx, 1);
-  copy.splice(nextIdx, 0, target);
-  return copy;
 }
 
 const STORAGE_KEY = 'badge-generator-template-v1';
@@ -298,7 +289,7 @@ export default function App() {
     [],
   );
 
-  const handleAdminNewTemplate = () => {
+  const handleAdminNewTemplate = (size?: { width: number; height: number }) => {
     if (catalogLoading) return;
     if (editingTargetRef.current === null && savedUserConfigRef.current === null) {
       savedUserConfigRef.current = state.badgeConfig;
@@ -311,7 +302,12 @@ export default function App() {
     };
     editingTargetRef.current = nextTarget;
     pendingSaveRef.current = null;
-    updateState({ badgeConfig: INITIAL_BADGE_CONFIG, step: 2 });
+    updateState({
+      badgeConfig: size
+        ? { ...INITIAL_BADGE_CONFIG, width: size.width, height: size.height }
+        : INITIAL_BADGE_CONFIG,
+      step: 2,
+    });
     setCanvasSessionKey((k) => k + 1);
     setEditingTarget(nextTarget);
   };
@@ -833,7 +829,7 @@ export default function App() {
               commitCatalog(
                 (prev) => ({
                   ...prev,
-                  templates: moveItem(prev.templates, id, dir),
+                  templates: moveTemplateWithinSize(prev.templates, id, dir),
                 }),
                 (next) => ({
                   type: 'reorderTemplates',

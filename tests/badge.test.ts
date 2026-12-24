@@ -47,6 +47,7 @@ import {
   isDecoMatchingSize,
   loadDefaultCatalog,
   moveDecoWithinSize,
+  moveTemplateWithinSize,
   packCanvasShapesAsDeco,
   parseCatalogJson,
   reduceCatalogPatch,
@@ -1338,6 +1339,23 @@ describe('形狀裝飾尺寸分類與同類排序', () => {
     assert.equal(moveDecoWithinSize(items, 'a1', -1), items);
     assert.equal(moveDecoWithinSize(items, 'b1', 1), items);
     assert.equal(moveDecoWithinSize(items, 'missing', 1), items);
+  });
+
+  it('moveTemplateWithinSize 僅交換同尺寸相鄰模板且不影響其他尺寸模板', () => {
+    const mkTpl = (id: string, w: number, h: number) => ({
+      id,
+      label: id,
+      badgeConfig: { ...INITIAL_BADGE_CONFIG, width: w, height: h, elements: [] },
+      previewData: {},
+    });
+    const list = [mkTpl('c1', 90, 54), mkTpl('t1', 180, 130), mkTpl('c2', 90, 54)];
+    const moved = moveTemplateWithinSize(list, 'c1', 1);
+    assert.deepEqual(
+      moved.map((t) => t.id),
+      ['c2', 't1', 'c1'],
+    );
+    assert.equal(moveTemplateWithinSize(list, 't1', 1), list);
+    assert.equal(moveTemplateWithinSize(list, 'c1', -1), list);
   });
 });
 
