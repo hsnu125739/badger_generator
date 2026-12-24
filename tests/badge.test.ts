@@ -1540,11 +1540,47 @@ describe('常用圖片庫解析與預覽路徑', () => {
     applyImageAdjustToPixels(pxSolid, { recolorMode: 'solid', recolorColor: '#ff0000' });
     assert.deepEqual(Array.from(pxSolid), [255, 0, 0, 128]);
 
+    // 色調染色（全動態範圍：暗部維持黑、中點映到目標色、亮部維持白）
     const pxTint = new Uint8ClampedArray([0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255]);
     applyImageAdjustToPixels(pxTint, { recolorMode: 'tint', recolorColor: '#0000ff' });
     assert.deepEqual(Array.from(pxTint.slice(0, 4)), [0, 0, 0, 255]);
     assert.ok(pxTint[6] >= 250 && pxTint[4] <= 4, 'midtone should map to target blue');
     assert.deepEqual(Array.from(pxTint.slice(8, 12)), [255, 255, 255, 255]);
+
+    // 色調染色（去背不乾淨的純黑 Logo：96 顆純黑核心 + 3 顆殘留白點 + 10 顆半透明白暈）
+    // 中點仍為 0，純黑核心精準映到目標綠 #22c55e，且殘留白點／半透明灰邊仍依分段公式轉換
+    const messyLogo = new Uint8ClampedArray((96 + 3 + 10) * 4);
+    for (let i = 0; i < 96; i++) messyLogo.set([0, 0, 0, 255], i * 4);
+    for (let i = 96; i < 99; i++) messyLogo.set([255, 255, 255, 255], i * 4);
+    for (let i = 99; i < 109; i++) messyLogo.set([128, 128, 128, 100], i * 4);
+    applyImageAdjustToPixels(messyLogo, { recolorMode: 'tint', recolorColor: '#22c55e' });
+    assert.ok(
+      Math.abs(messyLogo[0] - 34) <= 2 &&
+        Math.abs(messyLogo[1] - 197) <= 2 &&
+        Math.abs(messyLogo[2] - 94) <= 2,
+      `black core should map to exact #22c55e, got [${messyLogo[0]},${messyLogo[1]},${messyLogo[2]}]`,
+    );
+    // 殘留純白雜點 (lum=1 > mid=0) 依公式映到純白，半透明灰邊 (lum=0.5) 映到較亮綠且保留 alpha=100
+    assert.deepEqual(Array.from(messyLogo.slice(96 * 4, 96 * 4 + 4)), [255, 255, 255, 255]);
+    assert.equal(messyLogo[99 * 4 + 3], 100);
+    assert.ok(messyLogo[99 * 4 + 1] > messyLogo[1], 'semi-transparent gray fringe should be lighter green');
+
+    // 色調染色（暗紅 → 紅 → 淺紅 → 白 轉綠色：保有 暗綠 → 綠 → 淺綠 → 白 明暗層次）
+    const redShades = new Uint8ClampedArray(40 * 4);
+    const palette = [
+      [127, 29, 29, 255], // 暗紅
+      [239, 68, 68, 255], // 正紅
+      [252, 165, 165, 255], // 淺紅
+      [255, 255, 255, 255], // 白
+    ];
+    for (let i = 0; i < 40; i++) redShades.set(palette[Math.floor(i / 10)], i * 4);
+    applyImageAdjustToPixels(redShades, { recolorMode: 'tint', recolorColor: '#22c55e' });
+    const gDark = redShades[0 * 4 + 1];
+    const gMid = redShades[10 * 4 + 1];
+    const gLight = redShades[20 * 4 + 1];
+    const gWhite = redShades[30 * 4 + 1];
+    assert.ok(gDark > 20 && gDark < gMid && gMid < gLight && gLight < gWhite && gWhite === 255);
+    assert.ok(gDark < 160, `dark red should become dark green (<160), got G=${gDark}`);
 
     const parsedTpl = parseTemplateJson({
       version: 1,

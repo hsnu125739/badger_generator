@@ -106,6 +106,82 @@ function clampByte(v: number): number {
 }
 
 /**
+ * 統計核心像素的明度區間 [min, max] 並回傳中點 (min + max) / 2（0..1）
+ * - 優先只統計高不透明核心像素（alpha >= 200），過濾去背半透明毛邊／白暈
+ * - 取 5% ～ 95% 分位數避免零星殘留雜點拉歪中點（實際轉換時全部非透明像素仍依公式映射）
+ */
+function computeCoreLuminanceMidpoint(data: Uint8ClampedArray): number {
+  const hist = new Uint32Array(256);
+  const thresholds = [200, 32, 1];
+  let total = 0;
+
+  for (const minAlpha of thresholds) {
+    hist.fill(0);
+    total = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < minAlpha) continue;
+      const bin = clampByte(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+      hist[bin]++;
+      total++;
+    }
+    if (total > 0) break;
+  }
+
+  if (total === 0) return 0.5;
+
+  const lowTarget = Math.max(1, Math.floor(total * 0.05) + 1);
+  const highTarget = Math.max(lowTarget, Math.ceil(total * 0.95));
+
+  let acc = 0;
+  let minBin = 0;
+  let maxBin = 255;
+  let foundMin = false;
+  for (let b = 0; b < 256; b++) {
+    acc += hist[b];
+    if (!foundMin && acc >= lowTarget) {
+      minBin = b;
+      foundMin = true;
+    }
+    if (acc >= highTarget) {
+      maxBin = b;
+      break;
+    }
+  }
+  return (minBin + maxBin) / (2 * 255);
+}
+
+function writeHslToPixel(data: Uint8ClampedArray, offset: number, h: number, s: number, l: number): void {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let rr = 0;
+  let gg = 0;
+  let bb = 0;
+  if (h < 60) {
+    rr = c;
+    gg = x;
+  } else if (h < 120) {
+    rr = x;
+    gg = c;
+  } else if (h < 180) {
+    gg = c;
+    bb = x;
+  } else if (h < 240) {
+    gg = x;
+    bb = c;
+  } else if (h < 300) {
+    rr = x;
+    bb = c;
+  } else {
+    rr = c;
+    bb = x;
+  }
+  data[offset] = clampByte((rr + m) * 255);
+  data[offset + 1] = clampByte((gg + m) * 255);
+  data[offset + 2] = clampByte((bb + m) * 255);
+}
+
+/**
  * 純像素濾鏡管線（原地修改 RGBA 陣列，全瀏覽器一致且不依賴 ctx.filter）
  * 順序：亮度 → 對比 → 飽和度／色相 → 反相 → 重新著色（單色覆蓋／色調染色）
  */
@@ -120,141 +196,132 @@ export function applyImageAdjustToPixels(data: Uint8ClampedArray, adjust: ImageA
       ? adjust.recolorMode
       : 'none';
 
+  const needPrePass =
+    brightness !== 0 || contrast !== 0 || saturation !== 0 || hue !== 0 || invert || recolorMode === 'solid';
   const needHsl = saturation !== 0 || hue !== 0;
   const contrastFactor = contrast >= 0 ? 1 + (contrast / 100) * 2 : 1 + contrast / 100;
 
   let tr = 0;
   let tg = 0;
   let tb = 0;
+  let th = 0;
+  let ts = 0;
+  let tx = 0;
   if (recolorMode !== 'none' && adjust.recolorColor) {
     const parsed = parseColor(adjust.recolorColor);
+    th = ((parsed.h % 360) + 360) % 360;
+    ts = parsed.s / 100;
+    tx = parsed.l / 100;
     const rgb = hslToRgb(parsed.h, parsed.s, parsed.l);
     tr = rgb[0];
     tg = rgb[1];
     tb = rgb[2];
   }
 
-  for (let i = 0; i < data.length; i += 4) {
-    if (data[i + 3] === 0) continue; // 完全透明像素直接略過
+  if (needPrePass) {
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] === 0) continue; // 完全透明像素直接略過
 
-    let r = data[i];
-    let g = data[i + 1];
-    let b = data[i + 2];
+      let r = data[i];
+      let g = data[i + 1];
+      let b = data[i + 2];
 
-    // 1. 亮度 (-100..100)：負值往黑縮放、正值平滑提亮至白
-    if (brightness !== 0) {
-      const bf = brightness / 100;
-      if (bf < 0) {
-        const k = 1 + bf;
-        r *= k;
-        g *= k;
-        b *= k;
+      // 1. 亮度 (-100..100)：負值往黑縮放、正值平滑提亮至白
+      if (brightness !== 0) {
+        const bf = brightness / 100;
+        if (bf < 0) {
+          const k = 1 + bf;
+          r *= k;
+          g *= k;
+          b *= k;
+        } else {
+          r += (255 - r) * bf;
+          g += (255 - g) * bf;
+          b += (255 - b) * bf;
+        }
+      }
+
+      // 2. 對比 (-100..100)：以中間灰 128 為軸心縮放
+      if (contrast !== 0) {
+        r = (r - 128) * contrastFactor + 128;
+        g = (g - 128) * contrastFactor + 128;
+        b = (b - 128) * contrastFactor + 128;
+      }
+
+      r = r < 0 ? 0 : r > 255 ? 255 : r;
+      g = g < 0 ? 0 : g > 255 ? 255 : g;
+      b = b < 0 ? 0 : b > 255 ? 255 : b;
+
+      // 3. 飽和度 (-100..100) 與色相旋轉 (-180..180)
+      if (needHsl) {
+        const rn = r / 255;
+        const gn = g / 255;
+        const bn = b / 255;
+        const max = rn > gn ? (rn > bn ? rn : bn) : gn > bn ? gn : bn;
+        const min = rn < gn ? (rn < bn ? rn : bn) : gn < bn ? gn : bn;
+        const d = max - min;
+        const l = (max + min) / 2;
+        let h = 0;
+        let s = 0;
+        if (d !== 0) {
+          s = d / (1 - Math.abs(2 * l - 1));
+          if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+          else if (max === gn) h = ((bn - rn) / d + 2) * 60;
+          else h = ((rn - gn) / d + 4) * 60;
+        }
+
+        if (hue !== 0) {
+          h = (h + hue + 360) % 360;
+        }
+        if (saturation !== 0) {
+          const sf = saturation / 100;
+          s = sf < 0 ? s * (1 + sf) : s + (1 - s) * sf;
+          if (s < 0) s = 0;
+          else if (s > 1) s = 1;
+        }
+
+        writeHslToPixel(data, i, h, s, l);
+        r = data[i];
+        g = data[i + 1];
+        b = data[i + 2];
+      }
+
+      // 4. 顏色反相
+      if (invert) {
+        r = 255 - r;
+        g = 255 - g;
+        b = 255 - b;
+      }
+
+      // 5a. 單色覆蓋（保留 alpha 通道）
+      if (recolorMode === 'solid') {
+        r = tr;
+        g = tg;
+        b = tb;
+      }
+
+      data[i] = clampByte(r);
+      data[i + 1] = clampByte(g);
+      data[i + 2] = clampByte(b);
+    }
+  }
+
+  // 5b. 色調染色：以核心像素 5%～95% 區間中點 m 對應目標色明度 x，全部非透明像素依分段線性公式映射
+  if (recolorMode === 'tint') {
+    const mid = computeCoreLuminanceMidpoint(data);
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] === 0) continue;
+      const lum = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
+      let lOut: number;
+      if (lum < mid) {
+        lOut = tx * (lum / mid);
+      } else if (lum > mid) {
+        lOut = tx + (1 - tx) * ((lum - mid) / (1 - mid));
       } else {
-        r += (255 - r) * bf;
-        g += (255 - g) * bf;
-        b += (255 - b) * bf;
+        lOut = tx;
       }
+      writeHslToPixel(data, i, th, ts, lOut);
     }
-
-    // 2. 對比 (-100..100)：以中間灰 128 為軸心縮放
-    if (contrast !== 0) {
-      r = (r - 128) * contrastFactor + 128;
-      g = (g - 128) * contrastFactor + 128;
-      b = (b - 128) * contrastFactor + 128;
-    }
-
-    r = r < 0 ? 0 : r > 255 ? 255 : r;
-    g = g < 0 ? 0 : g > 255 ? 255 : g;
-    b = b < 0 ? 0 : b > 255 ? 255 : b;
-
-    // 3. 飽和度 (-100..100) 與色相旋轉 (-180..180)
-    if (needHsl) {
-      const rn = r / 255;
-      const gn = g / 255;
-      const bn = b / 255;
-      const max = rn > gn ? (rn > bn ? rn : bn) : gn > bn ? gn : bn;
-      const min = rn < gn ? (rn < bn ? rn : bn) : gn < bn ? gn : bn;
-      const d = max - min;
-      const l = (max + min) / 2;
-      let h = 0;
-      let s = 0;
-      if (d !== 0) {
-        s = d / (1 - Math.abs(2 * l - 1));
-        if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
-        else if (max === gn) h = ((bn - rn) / d + 2) * 60;
-        else h = ((rn - gn) / d + 4) * 60;
-      }
-
-      if (hue !== 0) {
-        h = (h + hue + 360) % 360;
-      }
-      if (saturation !== 0) {
-        const sf = saturation / 100;
-        s = sf < 0 ? s * (1 + sf) : s + (1 - s) * sf;
-        if (s < 0) s = 0;
-        else if (s > 1) s = 1;
-      }
-
-      const c = (1 - Math.abs(2 * l - 1)) * s;
-      const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-      const m = l - c / 2;
-      let rr = 0;
-      let gg = 0;
-      let bb = 0;
-      if (h < 60) {
-        rr = c;
-        gg = x;
-      } else if (h < 120) {
-        rr = x;
-        gg = c;
-      } else if (h < 180) {
-        gg = c;
-        bb = x;
-      } else if (h < 240) {
-        gg = x;
-        bb = c;
-      } else if (h < 300) {
-        rr = x;
-        bb = c;
-      } else {
-        rr = c;
-        bb = x;
-      }
-      r = (rr + m) * 255;
-      g = (gg + m) * 255;
-      b = (bb + m) * 255;
-    }
-
-    // 4. 顏色反相
-    if (invert) {
-      r = 255 - r;
-      g = 255 - g;
-      b = 255 - b;
-    }
-
-    // 5. 重新著色（保留 alpha 通道）
-    if (recolorMode === 'solid') {
-      r = tr;
-      g = tg;
-      b = tb;
-    } else if (recolorMode === 'tint') {
-      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-      if (lum < 0.5) {
-        const k = lum * 2;
-        r = tr * k;
-        g = tg * k;
-        b = tb * k;
-      } else {
-        const k = (lum - 0.5) * 2;
-        r = tr + (255 - tr) * k;
-        g = tg + (255 - tg) * k;
-        b = tb + (255 - tb) * k;
-      }
-    }
-
-    data[i] = clampByte(r);
-    data[i + 1] = clampByte(g);
-    data[i + 2] = clampByte(b);
   }
 }
 
