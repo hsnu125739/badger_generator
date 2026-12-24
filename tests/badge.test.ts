@@ -1582,6 +1582,52 @@ describe('常用圖片庫解析與預覽路徑', () => {
     assert.ok(gDark > 20 && gDark < gMid && gMid < gLight && gLight < gWhite && gWhite === 255);
     assert.ok(gDark < 160, `dark red should become dark green (<160), got G=${gDark}`);
 
+    // 色調染色（2D 含透明底的 6×6 圖案：外圈 1px 透明、次圈 1px 不透明白暈毛邊、中央 2×2 純黑核心）
+    // 排除 1px 透明鄰居後僅統計中央純黑核心（mid=0），核心精準變綠，不透明白暈毛邊仍平滑保留較亮綠／白
+    const w6 = 6;
+    const h6 = 6;
+    const fringeImg = new Uint8ClampedArray(w6 * h6 * 4);
+    for (let y = 0; y < h6; y++) {
+      for (let x = 0; x < w6; x++) {
+        const idx = (y * w6 + x) * 4;
+        if (x === 0 || y === 0 || x === 5 || y === 5) {
+          fringeImg.set([0, 0, 0, 0], idx); // 全透明背景
+        } else if (x === 1 || y === 1 || x === 4 || y === 4) {
+          fringeImg.set([200, 200, 200, 255], idx); // 不透明去背白暈毛邊（佔 12/16 = 75%）
+        } else {
+          fringeImg.set([2, 2, 2, 255], idx); // 中央 2×2 近黑筆畫核心
+        }
+      }
+    }
+    applyImageAdjustToPixels(fringeImg, { recolorMode: 'tint', recolorColor: '#22c55e' }, w6, h6);
+    const coreIdx = (2 * w6 + 2) * 4;
+    const fringeIdx = (1 * w6 + 2) * 4;
+    assert.ok(
+      Math.abs(fringeImg[coreIdx] - 34) <= 6 &&
+        Math.abs(fringeImg[coreIdx + 1] - 197) <= 6 &&
+        Math.abs(fringeImg[coreIdx + 2] - 94) <= 6,
+      `core behind 1px opaque fringe should map to #22c55e, got [${fringeImg[coreIdx]},${fringeImg[coreIdx + 1]},${fringeImg[coreIdx + 2]}]`,
+    );
+    assert.ok(
+      fringeImg[fringeIdx + 1] > fringeImg[coreIdx + 1],
+      '1px opaque white fringe should still be converted along formula to lighter green',
+    );
+
+    // 無全透明像素時不應排除邊緣（即使邊緣是白、中心是黑，仍計入整張圖範圍）
+    const opaqueImg = new Uint8ClampedArray(w6 * h6 * 4);
+    for (let y = 0; y < h6; y++) {
+      for (let x = 0; x < w6; x++) {
+        const idx = (y * w6 + x) * 4;
+        if (x >= 2 && x <= 3 && y >= 2 && y <= 3) {
+          opaqueImg.set([0, 0, 0, 255], idx);
+        } else {
+          opaqueImg.set([255, 255, 255, 255], idx);
+        }
+      }
+    }
+    applyImageAdjustToPixels(opaqueImg, { recolorMode: 'tint', recolorColor: '#22c55e' }, w6, h6);
+    assert.deepEqual(Array.from(opaqueImg.slice(coreIdx, coreIdx + 4)), [0, 0, 0, 255]);
+
     const parsedTpl = parseTemplateJson({
       version: 1,
       badgeConfig: {

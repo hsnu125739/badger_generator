@@ -107,24 +107,77 @@ function clampByte(v: number): number {
 
 /**
  * 統計核心像素的明度區間 [min, max] 並回傳中點 (min + max) / 2（0..1）
- * - 優先只統計高不透明核心像素（alpha >= 200），過濾去背半透明毛邊／白暈
- * - 取 5% ～ 95% 分位數避免零星殘留雜點拉歪中點（實際轉換時全部非透明像素仍依公式映射）
+ * - 僅當圖片確實含全透明像素（alpha === 0）且提供寬高時，先排除緊貼透明區 1px 內的去背毛邊
+ * - 取 5% ～ 95% 分位數避免零星雜點拉歪中點（實際轉換時全部非透明像素仍依公式映射）
+ * - 核心全為極暗（maxBin <= 25）或極亮（minBin >= 230）時貼齊 0 / 1，讓單色黑／白 Logo 精準染成目標色
  */
-function computeCoreLuminanceMidpoint(data: Uint8ClampedArray): number {
+function computeCoreLuminanceMidpoint(
+  data: Uint8ClampedArray,
+  width?: number,
+  height?: number,
+): number {
   const hist = new Uint32Array(256);
-  const thresholds = [200, 32, 1];
+  const canCheckNeighbors =
+    typeof width === 'number' &&
+    typeof height === 'number' &&
+    width > 0 &&
+    height > 0 &&
+    width * height * 4 === data.length;
+
+  let hasTransparent = false;
+  if (canCheckNeighbors) {
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] === 0) {
+        hasTransparent = true;
+        break;
+      }
+    }
+  }
+
   let total = 0;
 
-  for (const minAlpha of thresholds) {
-    hist.fill(0);
-    total = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i + 3] < minAlpha) continue;
-      const bin = clampByte(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
-      hist[bin]++;
-      total++;
+  // 若確實含全透明像素，優先只統計距離透明邊緣 > 1px 的高不透明核心像素
+  if (hasTransparent && width && height) {
+    for (let y = 0; y < height; y++) {
+      const yMin = y > 0 ? y - 1 : 0;
+      const yMax = y < height - 1 ? y + 1 : height - 1;
+      for (let x = 0; x < width; x++) {
+        const idx = (y * width + x) * 4;
+        if (data[idx + 3] < 200) continue;
+        const xMin = x > 0 ? x - 1 : 0;
+        const xMax = x < width - 1 ? x + 1 : width - 1;
+        let touchesCutout = false;
+        for (let ny = yMin; ny <= yMax && !touchesCutout; ny++) {
+          const rowOff = ny * width;
+          for (let nx = xMin; nx <= xMax; nx++) {
+            if (data[(rowOff + nx) * 4 + 3] < 200) {
+              touchesCutout = true;
+              break;
+            }
+          }
+        }
+        if (touchesCutout) continue;
+        const bin = clampByte(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+        hist[bin]++;
+        total++;
+      }
     }
-    if (total > 0) break;
+  }
+
+  // 無透明像素、或 1px 細線導致內縮後無像素時，依序退回全部核心／半透明／非透明像素
+  if (total === 0) {
+    const thresholds = [200, 32, 1];
+    for (const minAlpha of thresholds) {
+      hist.fill(0);
+      total = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < minAlpha) continue;
+        const bin = clampByte(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+        hist[bin]++;
+        total++;
+      }
+      if (total > 0) break;
+    }
   }
 
   if (total === 0) return 0.5;
@@ -147,6 +200,8 @@ function computeCoreLuminanceMidpoint(data: Uint8ClampedArray): number {
       break;
     }
   }
+  if (maxBin <= 25) return 0;
+  if (minBin >= 230) return 1;
   return (minBin + maxBin) / (2 * 255);
 }
 
@@ -185,7 +240,12 @@ function writeHslToPixel(data: Uint8ClampedArray, offset: number, h: number, s: 
  * 純像素濾鏡管線（原地修改 RGBA 陣列，全瀏覽器一致且不依賴 ctx.filter）
  * 順序：亮度 → 對比 → 飽和度／色相 → 反相 → 重新著色（單色覆蓋／色調染色）
  */
-export function applyImageAdjustToPixels(data: Uint8ClampedArray, adjust: ImageAdjust): void {
+export function applyImageAdjustToPixels(
+  data: Uint8ClampedArray,
+  adjust: ImageAdjust,
+  width?: number,
+  height?: number,
+): void {
   const brightness = adjust.brightness ?? 0;
   const contrast = adjust.contrast ?? 0;
   const saturation = adjust.saturation ?? 0;
@@ -308,7 +368,7 @@ export function applyImageAdjustToPixels(data: Uint8ClampedArray, adjust: ImageA
 
   // 5b. 色調染色：以核心像素 5%～95% 區間中點 m 對應目標色明度 x，全部非透明像素依分段線性公式映射
   if (recolorMode === 'tint') {
-    const mid = computeCoreLuminanceMidpoint(data);
+    const mid = computeCoreLuminanceMidpoint(data, width, height);
     for (let i = 0; i < data.length; i += 4) {
       if (data[i + 3] === 0) continue;
       const lum = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
@@ -392,7 +452,7 @@ export async function ensureFilteredImageUrl(
 
       ctx.drawImage(img, 0, 0, w, h);
       const imageData = ctx.getImageData(0, 0, w, h);
-      applyImageAdjustToPixels(imageData.data, adjust!);
+      applyImageAdjustToPixels(imageData.data, adjust!, w, h);
       ctx.putImageData(imageData, 0, 0);
 
       const outUrl = canvas.toDataURL('image/png');
