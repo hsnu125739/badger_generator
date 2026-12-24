@@ -1,6 +1,14 @@
 {
   "version": 1,
-  "images": [],
+  "images": [
+    {
+      "id": "img-6137418d3b15",
+      "label": "InChrist_黑色logo",
+      "file": "img-6137418d3b15.png",
+      "width": 225,
+      "height": 225
+    }
+  ],
   "backgrounds": [
     {
       "id": "bg-0266e28707a1",
